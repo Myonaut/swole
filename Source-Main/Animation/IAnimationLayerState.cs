@@ -348,6 +348,11 @@ namespace Swole.Animation
         public bool mustBeFirstInChain;
 
 #if UNITY_EDITOR
+        [UnityEngine.Tooltip("If true (and allowMultiTransition is true), once the target starts its own chained transition, this transition is time-scaled so it finishes no later than the chained one. Prevents a long outer blend from delaying the chained state (e.g. stopping mid run->walk).")]
+#endif
+        public bool finishWithChainedTransition;
+
+#if UNITY_EDITOR
         [UnityEngine.Tooltip("How long the transition lasts. Value of zero is instant. NOT NORMALIZED TIME.")]
 #endif
         public float transitionTime;

@@ -127,6 +127,24 @@ namespace Swole
             // TODO: Custom Zip implementation
         }
 
+        /// <summary>
+        /// Lists the entries of a zip archive on disk without decompressing their contents. Returns false if unsupported or failed.
+        /// </summary>
+        public virtual bool GetZIPEntries(string filePath, List<FileDescr> entries)
+        {
+            // TODO: Custom Zip implementation
+            return false;
+        }
+
+        /// <summary>
+        /// Decompresses a single entry from a zip archive on disk. Returns null if unsupported or failed.
+        /// </summary>
+        public virtual byte[] ReadZIPEntry(string filePath, string entryName)
+        {
+            // TODO: Custom Zip implementation
+            return null;
+        }
+
         public bool CompressZIP(DirectoryInfo sourceDirectory, FileInfo destinationPath) => CompressZIP(sourceDirectory == null ? null : sourceDirectory.FullName, destinationPath == null ? null : destinationPath.FullName);
         public bool CompressZIP(string sourceDirectoryPath, FileInfo destinationPath) => CompressZIP(sourceDirectoryPath, destinationPath == null ? null : destinationPath.FullName);
         public bool CompressZIP(DirectoryInfo sourceDirectory, string destinationPath) => CompressZIP(sourceDirectory == null ? null : sourceDirectory.FullName, destinationPath);

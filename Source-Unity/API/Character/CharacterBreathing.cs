@@ -15,8 +15,14 @@ namespace Swole.API.Unity
     /// that is read from input providers (channel "breathlessness") and optionally raised by a normalized heart rate (channel "heartRate").
     /// Also acts as an input provider ("breathInhale", "breathExhale", "breathPhase", "breathlessness") so auto flexers can react to breathing (e.g. abs bracing on forced exhales).
     /// </summary>
-    public class CharacterBreathing : ExecutableBehaviourObject, IAutoFlexInputProvider
+    public class CharacterBreathing : ExecutableBehaviourObject, IAutoFlexInputProvider, IProcedurallyAnimated
     {
+        public bool IsProceduralAnimationActive => isActiveAndEnabled;
+        public void SetProceduralAnimationActive(bool active) => enabled = active; // OnDisable removes any offsets that are still applied to the breath bones
+        public bool AlwaysDisabledInAnimationEditor => true;
+        public bool EnabledDuringAnimationEditorPlayback => false;
+        public bool DisabledWhileNotInPlayback => true;
+
         /// <summary>Update before ik so any changes made to spine/chest bones don't affect ik enabled arms.</summary>
         public static int ExecutionPriority => CustomIKManagerUpdater.ExecutionPriority - 10;
         public override int Priority => ExecutionPriority;

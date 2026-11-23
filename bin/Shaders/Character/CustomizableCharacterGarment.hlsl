@@ -21,7 +21,19 @@ void SkinBoundGarmentPreCalculated_float(int localID, int rigID, int characterID
     midlineWeight = 0;
     
     alpha = 1.0;
+}
 
+void SkinBoundGarmentPreCalculatedOutputPreSkin_float(int localID, int rigID, int characterID, int vertexIndex, int vertexCount, float bustMix, float normalBlend, float tangentBlend, float3 inPosition, float3 inNormal, float3 inTangent, out float3 outPosition, out float3 outNormal, out float3 outTangent, out float4 muscleData, out float4 fatData, out float alpha, out float midlineWeight, out float3 noSkinPosition, out float3 noSkinNormal, out float3 noSkinTangent)
+{
+    noSkinPosition = outPosition = inPosition;
+    noSkinNormal = outNormal = inNormal;
+    noSkinTangent = outTangent = inTangent;
+
+    muscleData = float4(0,0, 0, 0);
+    fatData = float4(0,0, 0, 0);
+    midlineWeight = 0;
+    
+    alpha = 1.0;
 }
 
 void SampleRippage_float(int localID, int vertexIndex, int vertexCount, out float outRippage)
@@ -38,6 +50,9 @@ StructuredBuffer<MeshVertexDelta> _ClothingVertexDeltas;
 int _ClothingFlexShapeIndexInBufferStart;
 
 StructuredBuffer<float> _ClothingStretch;  
+
+StructuredBuffer<float3> _BoundTuckOffsets; // per bound mesh vertex tuck offset (proxy mode only)
+int _UseBoundTuckOffsets;
 
 StructuredBuffer<int4> _BindingIndices;
 StructuredBuffer<float4> _BindingWeights;
@@ -59,11 +74,12 @@ void ApplyClothingFlexShapeDelta(int shapeIndex, int vertexIndex, int vertexCoun
     MeshVertexDelta delta = _ClothingVertexDeltas[shapeStartIndex];
     ApplyShapeDeltaRaw_float(delta.positionDelta - baseDelta.positionDelta, delta.normalDelta - baseDelta.normalDelta, delta.tangentDelta - baseDelta.tangentDelta, weight, outPosition, outNormal, outTangent, outPosition, outNormal, outTangent);
 }
-void SkinBoundGarmentPreCalculated_float(int localID, int rigID, int characterID, int vertexIndex, int vertexCount, float bustMix, float normalBlend, float tangentBlend, float3 inPosition, float3 inNormal, float3 inTangent, out float3 outPosition, out float3 outNormal, out float3 outTangent, out float4 muscleData, out float4 fatData, out float alpha, out float midlineWeight)
+
+void SkinBoundGarmentPreCalculatedOutputPreSkin_float(int localID, int rigID, int characterID, int vertexIndex, int vertexCount, float bustMix, float normalBlend, float tangentBlend, float3 inPosition, float3 inNormal, float3 inTangent, out float3 outPosition, out float3 outNormal, out float3 outTangent, out float4 muscleData, out float4 fatData, out float alpha, out float midlineWeight, out float3 noSkinPosition, out float3 noSkinNormal, out float3 noSkinTangent)
 {
-    outPosition = inPosition;
-    outNormal = inNormal;
-    outTangent = inTangent;
+    noSkinPosition = outPosition = inPosition;
+    noSkinNormal = outNormal = inNormal;
+    noSkinTangent = outTangent = inTangent;
     
     alpha = 1.0; 
     
@@ -71,11 +87,11 @@ void SkinBoundGarmentPreCalculated_float(int localID, int rigID, int characterID
 
     VertexBinding proxyBindings = _MeshProxyBindings[vertexIndex];
     
-    MeshVertexDelta baseDeltaA = MVD_Mul(_ClothingVertexDeltas[proxyBindings.vertexIndices.x], proxyBindings.weights.x);
-    MeshVertexDelta baseDeltaB = MVD_Mul(_ClothingVertexDeltas[proxyBindings.vertexIndices.y], proxyBindings.weights.y);
-    MeshVertexDelta baseDeltaC = MVD_Mul(_ClothingVertexDeltas[proxyBindings.vertexIndices.z], proxyBindings.weights.z);
+    MeshVertexDelta baseDeltaA = MVD_Mul_NoTan(_ClothingVertexDeltas[proxyBindings.vertexIndices.x], proxyBindings.weights.x);
+    MeshVertexDelta baseDeltaB = MVD_Mul_NoTan(_ClothingVertexDeltas[proxyBindings.vertexIndices.y], proxyBindings.weights.y);
+    MeshVertexDelta baseDeltaC = MVD_Mul_NoTan(_ClothingVertexDeltas[proxyBindings.vertexIndices.z], proxyBindings.weights.z);
     
-    MeshVertexDelta baseDelta = MVD_Add(MVD_Add(baseDeltaA, baseDeltaB), baseDeltaC);
+    MeshVertexDelta baseDelta = MVD_Add_NoTan(MVD_Add_NoTan(baseDeltaA, baseDeltaB), baseDeltaC);
     
     int4 bindingIndicesA = _BindingIndices[proxyBindings.vertexIndices.x];
     float4 bindingWeightsA = _BindingWeights[proxyBindings.vertexIndices.x] * proxyBindings.weights.x;
@@ -130,6 +146,8 @@ void SkinBoundGarmentPreCalculated_float(int localID, int rigID, int characterID
     // Normalize the top weights so their sum equals 1.0
     float totalWeight = dot(bindingWeights, 1.0);
     bindingWeights = bindingWeights / totalWeight;
+    
+    baseDelta.tangentDelta = float3(0, 0, 0); // Never transfer proxy tangent deltas across mismatched UVs
     
     #else
     
@@ -327,14 +345,28 @@ void SkinBoundGarmentPreCalculated_float(int localID, int rigID, int characterID
 
     outPosition = lerp(inPosition, outPosition, flexMult);
     outNormal = lerp(inNormal, outNormal, flexMult);
-    outTangent = lerp(inTangent, outTangent, flexMult);
+    //outTangent = lerp(inTangent, outTangent, flexMult);
     
     ApplyShapeDeltaRaw_float(baseDelta.positionDelta, baseDelta.normalDelta, baseDelta.tangentDelta, 1.0, outPosition, outNormal, outTangent, outPosition, outNormal, outTangent);
+
+    #ifdef USE_PROXY_MESH
+    if (_UseBoundTuckOffsets > 0)
+        outPosition += _BoundTuckOffsets[vertexIndex];
+    #endif
     
     outNormal = normalize(lerp(inNormal, outNormal, normalBlend));
-    outTangent = normalize(lerp(inTangent, outTangent, tangentBlend)); 
+    //outTangent = normalize(lerp(inTangent, outTangent, tangentBlend));
+    outTangent = inTangent; // Keep high-detail mesh's native UV-aligned tangent
+    
+    noSkinPosition = outPosition;
+    noSkinNormal = outNormal;
+    noSkinTangent = outTangent;
     
     SkinNoShapes_float(rigID, vertexIndex, outPosition, outNormal, outTangent, outPosition, outNormal, outTangent);
+}
+void SkinBoundGarmentPreCalculated_float(int localID, int rigID, int characterID, int vertexIndex, int vertexCount, float bustMix, float normalBlend, float tangentBlend, float3 inPosition, float3 inNormal, float3 inTangent, out float3 outPosition, out float3 outNormal, out float3 outTangent, out float4 muscleData, out float4 fatData, out float alpha, out float midlineWeight)
+{
+    SkinBoundGarmentPreCalculatedOutputPreSkin_float(localID, rigID, characterID, vertexIndex, vertexCount, bustMix, normalBlend, tangentBlend, inPosition, inNormal, inTangent, outPosition, outNormal, outTangent, muscleData, fatData, alpha, midlineWeight, outPosition, outNormal, outTangent);
 }
 
 StructuredBuffer<float> _Rippage;

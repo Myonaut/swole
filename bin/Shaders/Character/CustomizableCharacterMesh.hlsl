@@ -664,8 +664,8 @@ void ApplyFlexShapes_float(float4 muscleData, float4 fatData, float bustFactor, 
     float3 startT = outTangent;
 	ApplyMultiShape_float(_FlexShapeIndex, muscleData.y, nerf, vertexIndex, vertexCount, outPosition, outNormal, outTangent, outPosition, outNormal, outTangent);
     float nM = lerp(1, 0.2, nerf);
-    outNormal = normalize(lerp(startN, outNormal, nM));
-    outTangent = normalize(lerp(startT, outTangent, nM)); 
+    outNormal = lerp(startN, outNormal, nM);
+    outTangent = lerp(startT, outTangent, nM); 
 
 }
 
@@ -816,8 +816,7 @@ void BuildPhysique_float(int shapesID, int characterID, int vertexIndex, int ver
 
 	ApplyFatShapes_float(fatData, muscleData, bustNerfFactor, vertexIndex, vertexCount, outPosition, outNormal, outTangent, outPosition, outNormal, outTangent);
 
-	outNormal = normalize(outNormal);
-	outTangent = normalize(outTangent);
+	FinalizeNormalAndTangent(outNormal, outTangent, outNormal, outTangent);
 
 }
 
@@ -930,8 +929,7 @@ void SkinPreCalculated_float(int localID, int shapesID, int rigID, int character
 
 	ApplyFlexShapes_float(muscleData, fatData, bustNerfFactor, vertexIndex, vertexCount, outPosition, outNormal, outTangent, outPosition, outNormal, outTangent);
 
-	outNormal = normalize(outNormal);
-	outTangent = normalize(outTangent);
+    FinalizeNormalAndTangent(outNormal, outTangent, outNormal, outTangent);
 
 	SkinNoShapes_float(rigID, vertexIndex, outPosition, outNormal, outTangent, outPosition, outNormal, outTangent); 
 
@@ -1019,8 +1017,7 @@ void SkinPreCalculatedVeins_float(int shrinkShapeIndex, int growShapeIndex, int 
 
 	ApplyFlexShapes_float(muscleData, fatData, bustNerfFactor, vertexIndex, vertexCount, outPosition, outNormal, outTangent, outPosition, outNormal, outTangent);
 
-	outNormal = normalize(outNormal);
-	outTangent = normalize(outTangent);
+    FinalizeNormalAndTangent(outNormal, outTangent, outNormal, outTangent);
 
 	SkinNoShapes_float(rigID, vertexIndex, outPosition, outNormal, outTangent, outPosition, outNormal, outTangent);  
 

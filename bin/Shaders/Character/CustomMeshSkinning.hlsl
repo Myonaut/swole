@@ -47,12 +47,28 @@ VertexData VD_Lerp(VertexData A, VertexData B, float t)
 
     return result;
 }
+VertexData VD_Lerp_NoTan(VertexData A, VertexData B, float t)
+{
+    VertexData result;
+    result.position = lerp(A.position, B.position, t);
+    result.normal = lerp(A.normal, B.normal, t);
+
+    return result;
+}
 MeshVertexDelta MVD_Lerp(MeshVertexDelta A, MeshVertexDelta B, float t)
 {
     MeshVertexDelta result;
     result.positionDelta = lerp(A.positionDelta, B.positionDelta, t);
     result.normalDelta = lerp(A.normalDelta, B.normalDelta, t);
     result.tangentDelta = lerp(A.tangentDelta, B.tangentDelta, t);
+
+    return result;
+}
+MeshVertexDelta MVD_Lerp_NoTan(MeshVertexDelta A, MeshVertexDelta B, float t)
+{
+    MeshVertexDelta result;
+    result.positionDelta = lerp(A.positionDelta, B.positionDelta, t);
+    result.normalDelta = lerp(A.normalDelta, B.normalDelta, t);
 
     return result;
 }
@@ -67,12 +83,28 @@ VertexData VD_Mul(VertexData A, float scalar)
 
     return result;
 }
+VertexData VD_Mul_NoTan(VertexData A, float scalar)
+{
+    VertexData result;
+    result.position = A.position * scalar;
+    result.normal = A.normal * scalar;
+
+    return result;
+}
 MeshVertexDelta MVD_Mul(MeshVertexDelta A, float scalar)
 {
     MeshVertexDelta result;
     result.positionDelta = A.positionDelta * scalar;
     result.normalDelta = A.normalDelta * scalar;
     result.tangentDelta = A.tangentDelta * scalar;
+
+    return result;
+}
+MeshVertexDelta MVD_Mul_NoTan(MeshVertexDelta A, float scalar)
+{
+    MeshVertexDelta result;
+    result.positionDelta = A.positionDelta * scalar;
+    result.normalDelta = A.normalDelta * scalar;
 
     return result;
 }
@@ -87,12 +119,28 @@ VertexData VD_Div(VertexData A, float scalar)
 
     return result;
 }
+VertexData VD_Div_NoTan(VertexData A, float scalar)
+{
+    VertexData result;
+    result.position = A.position / scalar;
+    result.normal = A.normal / scalar;
+
+    return result;
+}
 MeshVertexDelta MVD_Div(MeshVertexDelta A, float scalar)
 {
     MeshVertexDelta result;
     result.positionDelta = A.positionDelta / scalar;
     result.normalDelta = A.normalDelta / scalar;
     result.tangentDelta.xyz = A.tangentDelta.xyz / scalar;
+
+    return result;
+}
+MeshVertexDelta MVD_Div_NoTan(MeshVertexDelta A, float scalar)
+{
+    MeshVertexDelta result;
+    result.positionDelta = A.positionDelta / scalar;
+    result.normalDelta = A.normalDelta / scalar;
 
     return result;
 }
@@ -107,12 +155,28 @@ VertexData VD_Add(VertexData A, VertexData B)
 
     return result;
 }
+VertexData VD_Add_NoTan(VertexData A, VertexData B)
+{
+    VertexData result;
+    result.position = A.position + B.position;
+    result.normal = A.normal + B.normal;
+
+    return result;
+}
 MeshVertexDelta MVD_Add(MeshVertexDelta A, MeshVertexDelta B)
 {
     MeshVertexDelta result;
     result.positionDelta = A.positionDelta + B.positionDelta;
     result.normalDelta = A.normalDelta + B.normalDelta;
     result.tangentDelta = A.tangentDelta + B.tangentDelta;
+
+    return result;
+}
+MeshVertexDelta MVD_Add_NoTan(MeshVertexDelta A, MeshVertexDelta B)
+{
+    MeshVertexDelta result;
+    result.positionDelta = A.positionDelta + B.positionDelta;
+    result.normalDelta = A.normalDelta + B.normalDelta;
 
     return result;
 }
@@ -127,12 +191,28 @@ VertexData VD_Subtract(VertexData A, VertexData B)
 
     return result;
 }
+VertexData VD_Subtract_NoTan(VertexData A, VertexData B)
+{
+    VertexData result;
+    result.position = A.position - B.position;
+    result.normal = A.normal - B.normal;
+
+    return result;
+}
 MeshVertexDelta MVD_Subtract(MeshVertexDelta A, MeshVertexDelta B)
 {
     MeshVertexDelta result;
     result.positionDelta = A.positionDelta - B.positionDelta;
     result.normalDelta = A.normalDelta - B.normalDelta;
     result.tangentDelta = A.tangentDelta - B.tangentDelta;
+
+    return result;
+}
+MeshVertexDelta MVD_Subtract_NoTan(MeshVertexDelta A, MeshVertexDelta B)
+{
+    MeshVertexDelta result;
+    result.positionDelta = A.positionDelta - B.positionDelta;
+    result.normalDelta = A.normalDelta - B.normalDelta;
 
     return result;
 }
@@ -147,6 +227,14 @@ VertexData VD_AddDelta(VertexData A, MeshVertexDelta B)
 
     return result;
 }
+VertexData VD_AddDelta_NoTan(VertexData A, MeshVertexDelta B)
+{
+    VertexData result;
+    result.position = A.position + B.positionDelta;
+    result.normal = A.normal + B.normalDelta;
+
+    return result;
+}
     
 VertexData VD_SubtractDelta(VertexData A, MeshVertexDelta B)
 {
@@ -155,6 +243,14 @@ VertexData VD_SubtractDelta(VertexData A, MeshVertexDelta B)
     result.normal = A.normal - B.normalDelta;
     result.tangent.xyz = A.tangent.xyz - B.tangentDelta;
     result.tangent.w = A.tangent.w;
+
+    return result;
+}
+VertexData VD_SubtractDelta_NoTan(VertexData A, MeshVertexDelta B)
+{
+    VertexData result;
+    result.position = A.position - B.positionDelta;
+    result.normal = A.normal - B.normalDelta;
 
     return result;
 }
@@ -192,6 +288,33 @@ float3 SlerpNormalsShortestPath(float3 n1, float3 n2, float t)
     float theta = acos(dotp) * t;
     float3 relative = normalize(target - n1 * dotp);
     return n1 * cos(theta) + relative * sin(theta);
+}
+
+void FinalizeNormal(float3 inNormal, out float3 outNormal)
+{
+    outNormal = dot(inNormal, inNormal) > 1e-6 ? normalize(inNormal) : float3(0, 1, 0);
+}
+
+void FinalizeTangent(float3 inNormal, float3 inTangent, out float3 outTangent)
+{
+    outTangent = inTangent - inNormal * dot(inNormal, inTangent);
+    if (dot(outTangent, outTangent) < 1e-6)
+    {
+        float3 up = abs(inNormal.y) < 0.999 ? float3(0, 1, 0) : float3(1, 0, 0);
+        outTangent = cross(up, inNormal);
+    }
+    outTangent = normalize(outTangent);
+}
+
+void FinalizeNormalAndTangent(float3 inNormal, float3 inTangent, out float3 outNormal, out float3 outTangent)
+{
+    if (any(isnan(outNormal)))
+        outNormal = float3(0, 1, 0);
+    if (any(isnan(outTangent)))
+        outTangent = float3(1, 0, 0);
+	
+    FinalizeNormal(inNormal, outNormal);
+    FinalizeTangent(outNormal, inTangent, outTangent);
 }
 
 #ifdef SHADERGRAPH_PREVIEW
@@ -522,8 +645,7 @@ void SkinAndShapes_float(int shapesID, int rigID, int vertexIndex, int vertexCou
 
 	ApplyStandaloneShapes_float(shapesID, vertexIndex, vertexCount, outPosition, outNormal, outTangent, outPosition, outNormal, outTangent);
 
-	outNormal = normalize(outNormal);
-	outTangent = normalize(outTangent);
+    FinalizeNormalAndTangent(outNormal, outTangent, outNormal, outTangent);
 
 	SkinNoShapes_float(rigID, vertexIndex, outPosition, outNormal, outTangent, outPosition, outNormal, outTangent);
 
@@ -539,8 +661,10 @@ void ApplyFinalWorldDeltas_float(int instanceID, int vertexIndex, int vertexCoun
 #ifdef USE_FINAL_WORLD_DELTAS
 	BlendShapeDelta delta = _FinalWorldDeltas[instanceID * vertexCount + vertexIndex];
 	outPosition += delta.deltaVertex;
-	outNormal = normalize(outNormal + delta.deltaNormal);
-	outTangent = normalize(outTangent + delta.deltaTangent);
+	outNormal = outNormal + delta.deltaNormal;
+	outTangent = outTangent + delta.deltaTangent;
+	
+	FinalizeNormalAndTangent(outNormal, outTangent, outNormal, outTangent);
 #endif
 
 }

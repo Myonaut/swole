@@ -89,8 +89,110 @@ namespace Swole
             }
 
             content = null;
+            lazyEntries = null;
 
             DisposeOrphanedContent();
+        }
+
+        /// <summary>
+        /// A file in the package whose content has not been loaded yet.
+        /// </summary>
+        public class LazyContentEntry
+        {
+            public string name;
+            public string path;
+            public Type contentType;
+            public Func<IContent> loader;
+        }
+
+        [NonSerialized]
+        private List<LazyContentEntry> lazyEntries;
+
+        public int UnloadedContentCount => lazyEntries == null ? 0 : lazyEntries.Count;
+        public bool HasUnloadedContent => UnloadedContentCount > 0;
+        public LazyContentEntry GetUnloadedContentEntry(int index) => index < 0 || index >= UnloadedContentCount ? null : lazyEntries[index];
+
+        /// <summary>
+        /// Registers a file whose content will only be loaded when it is requested.
+        /// </summary>
+        public void AddLazyContent(string name, string path, Type contentType, Func<IContent> loader)
+        {
+            if (loader == null || contentType == null) return;
+            if (lazyEntries == null) lazyEntries = new List<LazyContentEntry>();
+            lazyEntries.Add(new LazyContentEntry() { name = name, path = path, contentType = contentType, loader = loader });
+        }
+
+        private bool LoadLazyEntry(int index)
+        {
+            if (lazyEntries == null || index < 0 || index >= lazyEntries.Count) return false;
+
+            var entry = lazyEntries[index];
+            lazyEntries.RemoveAt(index);
+            if (lazyEntries.Count <= 0) lazyEntries = null;
+
+            IContent loaded = null;
+            try
+            {
+                loaded = entry.loader();
+            }
+            catch (Exception ex)
+            {
+                swole.LogError($"Encountered an error while loading content from '{entry.path}' in package '{GetIdentityString()}'");
+                swole.LogError(ex);
+            }
+            if (loaded == null) return false;
+
+            if (content == null)
+            {
+                content = new IContent[] { loaded };
+            }
+            else
+            {
+                Array.Resize(ref content, content.Length + 1);
+                content[content.Length - 1] = loaded;
+            }
+
+            return true;
+        }
+
+        private static bool LazyTypeMatches(Type entryType, Type requestedType) => requestedType == null || requestedType.IsAssignableFrom(entryType) || entryType.IsAssignableFrom(requestedType);
+
+        /// <summary>
+        /// Loads all content that has not been loaded yet.
+        /// </summary>
+        public void EnsureFullyLoaded()
+        {
+            while (lazyEntries != null && lazyEntries.Count > 0) LoadLazyEntry(0);
+        }
+
+        /// <summary>
+        /// Loads all unloaded content that could be of the given type.
+        /// </summary>
+        public void EnsureLoaded(Type contentType)
+        {
+            if (lazyEntries == null) return;
+            for (int a = lazyEntries.Count - 1; a >= 0; a--)
+            {
+                if (lazyEntries == null) break;
+                if (a >= lazyEntries.Count) continue;
+                if (LazyTypeMatches(lazyEntries[a].contentType, contentType)) LoadLazyEntry(a);
+            }
+        }
+
+        private bool TryLoadLazyContent(string contentName, Type contentType, bool caseSensitive)
+        {
+            if (lazyEntries == null) return false;
+
+            for (int a = 0; a < lazyEntries.Count; a++)
+            {
+                var entry = lazyEntries[a];
+                if (!LazyTypeMatches(entry.contentType, contentType)) continue;
+                string ename = entry.name;
+                if (!caseSensitive && !string.IsNullOrWhiteSpace(ename)) ename = ename.ToLower();
+                if (ename == contentName) return LoadLazyEntry(a);
+            }
+
+            return false;
         }
 
         private SourcePackage cachedSourcePackage;
@@ -107,6 +209,7 @@ namespace Swole
 
             _tempScripts.Clear();
 
+            EnsureLoaded(typeof(SourceScript));
             if (content != null)
             {
 
@@ -280,22 +383,53 @@ namespace Swole
             for (int a = 0; a < ContentCount; a++) if (content[a] != null) list.Add(content[a]);
         }
 
-        public int ContentCount => content == null ? 0 : content.Length;
+        /// <summary>
+        /// Total content count. Forces any unloaded content to load, since callers expect to be able to access all of it.
+        /// </summary>
+        public int ContentCount
+        {
+            get
+            {
+                EnsureFullyLoaded();
+                return LoadedContentCount;
+            }
+        }
+        /// <summary>
+        /// Number of content objects currently loaded, without loading anything.
+        /// </summary>
+        public int LoadedContentCount => content == null ? 0 : content.Length;
         public IContent GetContent(int index) => index < 0 || index >= ContentCount ? default : content[index];
         public IContent this[int index] => GetContent(index);
-        public int IndexOf(string contentName, Type contentType, bool caseSensitive = false)
+        private int IndexOfLoaded(string contentName, Type contentType, bool caseSensitive)
         {
-            if (string.IsNullOrEmpty(contentName) || contentType == null) return -1;
-            if (!caseSensitive) contentName = contentName.ToLower();
-            for (int a = 0; a < ContentCount; a++)
+            for (int a = 0; a < LoadedContentCount; a++)
             {
-                var c = GetContent(a);
+                var c = content[a];
                 if (c == null || !contentType.IsAssignableFrom(c.GetType())) continue;
                 string cname = c.Name;
                 if (!caseSensitive && !string.IsNullOrWhiteSpace(cname)) cname = cname.ToLower(); 
                 if (cname == contentName) return a;
             }
             return -1;
+        }
+        public int IndexOf(string contentName, Type contentType, bool caseSensitive = false)
+        {
+            if (string.IsNullOrEmpty(contentName) || contentType == null) return -1;
+            if (!caseSensitive) contentName = contentName.ToLower();
+
+            int index = IndexOfLoaded(contentName, contentType, caseSensitive);
+            if (index >= 0 || !HasUnloadedContent) return index;
+
+            // Try to load only the file with the matching name
+            if (TryLoadLazyContent(contentName, contentType, caseSensitive))
+            {
+                index = IndexOfLoaded(contentName, contentType, caseSensitive);
+                if (index >= 0) return index;
+            }
+
+            // File name may not match the content name, so load all unloaded content of a matching type
+            EnsureLoaded(contentType);
+            return IndexOfLoaded(contentName, contentType, caseSensitive);
         }
         public bool Contains(string contentName, Type contentType, bool caseSensitive = false) => IndexOf(contentName, contentType, caseSensitive) >= 0;
         public bool TryFind<T>(out T contentObj, string contentName, bool caseSensitive = false) where T : IContent
@@ -349,6 +483,7 @@ namespace Swole
 
         public IEnumerable<T> FindAll<T>() where T : IContent
         {
+            EnsureLoaded(typeof(T));
             if (content == null) yield break;
 
             for(int i = 0; i < content.Length; i++)

@@ -22,6 +22,16 @@ namespace Swole
         public string prompt;
         public string Prompt => prompt;
 
+        [Tooltip("Optional text shown on input prompts. If empty, the prompt text is used.")]
+        public string displayText;
+        public string DisplayText => displayText;
+
+        [Tooltip("Optional. If set, the display offset is relative to this transform instead of this interactable's transform.")]
+        public Transform displayTransform;
+        [Tooltip("Offset (in the local space of the display transform, or this transform if none is set) where input prompts are displayed.")]
+        public Vector3 displayOffset;
+        public Vector3 DisplayWorldPosition => (displayTransform != null ? displayTransform : transform).TransformPoint(displayOffset);
+
         /// <summary>World-space position of this interactable (its transform position).</summary>
         public Vector3 WorldPosition => transform.position;
 

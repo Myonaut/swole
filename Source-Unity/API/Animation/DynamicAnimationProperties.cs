@@ -143,6 +143,43 @@ namespace Swole.API.Unity.Animation
             creators = (PropertyCreator[])creators.Add(creator);
         }
 
+        [SerializeField, Tooltip("Shared creator assets. Their creators are added before the local creators. A local creator with the same name overrides a shared one, and earlier assets take priority over later ones.")]
+        protected DynamicAnimationPropertyCreators[] sharedCreators;
+
+        /// <summary>Combines the shared creator assets and the local creators, removing duplicate names (local creators take priority).</summary>
+        public List<PropertyCreator> GatherPropertyCreators()
+        {
+            var result = new List<PropertyCreator>();
+            var indices = new Dictionary<string, int>();
+
+            void Add(PropertyCreator creator, bool overrideExisting)
+            {
+                if (string.IsNullOrWhiteSpace(creator.name)) return;
+                if (indices.TryGetValue(creator.name, out int index))
+                {
+                    if (overrideExisting) result[index] = creator;
+                    return;
+                }
+                indices[creator.name] = result.Count;
+                result.Add(creator);
+            }
+
+            if (sharedCreators != null)
+            {
+                foreach (var asset in sharedCreators)
+                {
+                    if (asset == null || asset.creators == null) continue;
+                    foreach (var creator in asset.creators) Add(creator, false);
+                }
+            }
+            if (creators != null)
+            {
+                foreach (var creator in creators) Add(creator, true);
+            }
+
+            return result;
+        }
+
         protected const int MinGroupNameLength = 3;
 
         private static int GetCommonPrefixLength(string a, string b)
@@ -164,11 +201,17 @@ namespace Swole.API.Unity.Animation
         /// </summary>
         public void SortPropertyCreatorsByGroup()
         {
-            if (creators == null || creators.Length <= 1) return; 
+            creators = SortPropertyCreatorsByGroup(creators);
+        }
+
+        /// <summary>Returns a sorted copy of the given creators. See <see cref="SortPropertyCreatorsByGroup()"/>.</summary>
+        public static PropertyCreator[] SortPropertyCreatorsByGroup(PropertyCreator[] source)
+        {
+            if (source == null || source.Length <= 1) return source; 
 
             var grouped = new List<PropertyCreator>();
             var sorted = new List<PropertyCreator>();
-            foreach (var creator in creators)
+            foreach (var creator in source)
             {
                 if (string.IsNullOrWhiteSpace(creator.group)) sorted.Add(creator);
                 else grouped.Add(creator);
@@ -214,7 +257,7 @@ namespace Swole.API.Unity.Animation
             }
 
             sorted.InsertRange(0, grouped);
-            creators = sorted.ToArray();
+            return sorted.ToArray();
         }
 
         [NonSerialized]
@@ -226,24 +269,32 @@ namespace Swole.API.Unity.Animation
             if (index < 0 || index >= properties.Count) return null; 
             return GetPropertyUnsafe(index);
         }
+        /// <summary>
+        /// Removes a property without moving any other property, because consumers (the animator's property states, character scripts) cache property indices.
+        /// The slot is left as an unnamed placeholder.
+        /// </summary>
         public void RemoveProperty(int index)
         {
             if (index < 0 || index >= properties.Count) return;
 
-            if (index < properties.Count - 1)
-            {
-                var removed = properties[index];
-                removed.ClearAllListeners();
-                removed.Index = -1;
+            var removed = properties[index];
+            if (removed == null || removed.Index < 0) return;
 
-                var last = properties[properties.Count - 1];
-                last.Index = index; 
-                properties.RemoveAt(properties.Count - 1); 
-                properties[index] = last; 
-            } 
-            else
+            if (propertiesLookup != null && removed.name != null && propertiesLookup.TryGetValue(removed.name, out int mappedIndex) && mappedIndex == index) propertiesLookup.Remove(removed.name);
+
+            removed.ClearAllListeners();
+            removed.Index = -1;
+
+            if (index == properties.Count - 1)
             {
                 properties.RemoveAt(index);
+            }
+            else
+            {
+                var placeholder = new Property();
+                placeholder.Init();
+                placeholder.Index = index;
+                properties[index] = placeholder;
             }
         }
         public void RemoveProperty(Property prop)
@@ -294,9 +345,10 @@ namespace Swole.API.Unity.Animation
 
             initialized = true;
 
-            if (creators != null)
+            var allCreators = GatherPropertyCreators();
+            if (allCreators.Count > 0)
             {
-                foreach (var creator in creators)
+                foreach (var creator in allCreators)
                 {
                     var prop = new Property();
                     prop.name = creator.name;
@@ -548,6 +600,7 @@ namespace Swole.API.Unity.Animation
             prop.defaultValue = defaultValue;
 
             var index = properties.Count;
+            prop.Index = index;
             properties.Add(prop);
             propertiesLookup[prop.name] = index; 
 

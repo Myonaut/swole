@@ -19,6 +19,12 @@ namespace Swole
         /// <summary>Prompt text shown to the player when this object can be interacted with.</summary>
         public string Prompt { get; }
 
+        /// <summary>Optional text shown on input prompts. If empty, <see cref="Prompt"/> is used.</summary>
+        public string DisplayText { get; }
+
+        /// <summary>World-space position where input prompts for this interactable should be displayed.</summary>
+        public Vector3 DisplayWorldPosition { get; }
+
         /// <summary>World-space position of this interactable.</summary>
         public Vector3 WorldPosition { get; }
 

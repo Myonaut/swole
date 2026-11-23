@@ -8769,6 +8769,12 @@ namespace Swole.API.Unity.Animation
             {
                 if (component == null) continue;
 
+                if (component is IProcedurallyAnimated procedural)
+                {
+                    procedural.ApplyAnimationEditorState(active); // Centralized rules; 'active' here means the editor is playing back
+                    continue;
+                }
+
                 var type = component.GetType();
                 while (type != null)
                 {

@@ -62,6 +62,42 @@ namespace Swole
         /// <summary>
         /// Uses Paid Asset Integration https://assetstore.unity.com/packages/tools/input-management/zip-gzip-multiplatform-native-plugin-39411
         /// </summary>
+        public override bool GetZIPEntries(string filePath, List<FileDescr> entries)
+        {
+            if (string.IsNullOrEmpty(filePath) || entries == null || !File.Exists(filePath)) return false;
+
+            #region Paid Asset Integration https://assetstore.unity.com/packages/tools/input-management/zip-gzip-multiplatform-native-plugin-39411
+
+            lzip.getFileInfo(filePath);
+            if (lzip.ninfo.Count <= 0) return false;
+
+            for (int a = 0; a < lzip.ninfo.Count; a++)
+            {
+                entries.Add(new FileDescr() { fileName = lzip.ninfo[a], fileSize = lzip.uinfo[a] });
+            }
+
+            return true;
+
+            #endregion
+        }
+
+        /// <summary>
+        /// Uses Paid Asset Integration https://assetstore.unity.com/packages/tools/input-management/zip-gzip-multiplatform-native-plugin-39411
+        /// </summary>
+        public override byte[] ReadZIPEntry(string filePath, string entryName)
+        {
+            if (string.IsNullOrEmpty(filePath) || string.IsNullOrEmpty(entryName)) return null;
+
+            #region Paid Asset Integration https://assetstore.unity.com/packages/tools/input-management/zip-gzip-multiplatform-native-plugin-39411
+
+            return lzip.entry2Buffer(filePath, entryName);
+
+            #endregion
+        }
+
+        /// <summary>
+        /// Uses Paid Asset Integration https://assetstore.unity.com/packages/tools/input-management/zip-gzip-multiplatform-native-plugin-39411
+        /// </summary>
         public override bool CompressZIP(string sourceDirectoryPath, string destinationPath)
         {
             if (string.IsNullOrEmpty(sourceDirectoryPath) || string.IsNullOrEmpty(destinationPath)) return false;

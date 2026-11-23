@@ -278,6 +278,12 @@ namespace Swole.API.Unity
         public float sourceFadeSpeed = 4f;
         [Tooltip("When true, leftHandMass/rightHandMass are computed from registered sources. Disable to drive them manually.")]
         public bool useSources = true;
+        [Tooltip("Per-hand kilograms are softly saturated toward this value (tanh), so heavy loads read as heavier without growing leverage linearly. A braced body counters heavy weight instead of being thrown by it. 0 disables.")]
+        public float massSaturationKilograms = 40f;
+        [Tooltip("Max magnitude of a single impulse kick after scaling. 0 disables.")]
+        public float maxImpulseMagnitude = 0.6f;
+
+        public float SaturateMass(float mass) => massSaturationKilograms > 0f ? massSaturationKilograms * (float)System.Math.Tanh(Mathf.Max(0f, mass) / massSaturationKilograms) : Mathf.Max(0f, mass);
 
         protected class WeightSource
         {
@@ -318,7 +324,9 @@ namespace Swole.API.Unity
         /// <summary>Kicks the reaction spring. Direction is in character root space (x = right, z = forward, y = twist).</summary>
         public void AddImpulse(Vector3 localImpulse)
         {
-            _leverageVelocity += localImpulse * impulseScale * reactionBlend;
+            Vector3 impulse = localImpulse * impulseScale;
+            if (maxImpulseMagnitude > 0f) impulse = Vector3.ClampMagnitude(impulse, maxImpulseMagnitude);
+            _leverageVelocity += impulse * reactionBlend;
         }
 
         protected void ResolveSources(float deltaTime)
@@ -335,9 +343,62 @@ namespace Swole.API.Unity
                 right += s.rightMass * s.blend;
             }
             for (int i = 0; i < sourceRemovalBuffer.Count; i++) sources.Remove(sourceRemovalBuffer[i]);
-            leftHandMass = left;
-            rightHandMass = right;
+            leftHandMass = SaturateMass(left);
+            rightHandMass = SaturateMass(right);
         }
+
+        [Tooltip("Prints the reaction inputs/outputs to the console every frame.")]
+        public bool debugPrintValues;
+
+        [Header("Reaction Component Tuning")]
+        [Tooltip("Scales the static (held weight / imbalance) lean on the sideways axis.")]
+        public float staticLeanSideScale = 1f;
+        [Tooltip("Scales the static (held weight) lean on the forward/back axis.")]
+        public float staticLeanForwardScale = 1f;
+        [Tooltip("Scales the hand swing momentum reaction on the sideways axis.")]
+        public float momentumSideScale = 1f;
+        [Tooltip("Scales the hand swing momentum reaction on the forward/back axis.")]
+        public float momentumForwardScale = 1f;
+        [Tooltip("Scales the yaw twist torque from off-center hand weight.")]
+        public float twistScale = 1f;
+
+        [Header("Inertial (Acceleration) Reaction")]
+        [Tooltip("Time constant (seconds) used to smooth measured hand velocity before differentiating it into acceleration. Removes frame to frame jitter.")]
+        public float handVelocitySmoothingTime = 0.05f;
+        [Tooltip("Kicks the reaction spring with the weight's inertial force (mass * hand acceleration). Peaks when the weight changes direction (rep turnarounds). Negative flips the direction.")]
+        public float inertiaSideScale = 0.02f;
+        [Tooltip("Forward/back version of inertiaSideScale.")]
+        public float inertiaForwardScale = -0.02f;
+        [Tooltip("Max hand acceleration (m/s^2) considered, so teleports/snaps can't fling the body.")]
+        public float maxHandAcceleration = 30f;
+
+        [Header("Static vs Dynamic Separation")]
+        [Tooltip("Fraction (0-1) of the spine pitch/roll clamp range the static (raw weight) lean may occupy. It approaches this softly, so heavy loads can't max out the spine and leave no room for velocity/inertia reactions. 1 or above disables the limit.")]
+        public float staticLeanHeadroom = 0.6f;
+
+        [Header("Effort Scaling")]
+        [Tooltip("Load relative to the performer's lifting capacity (1 = at capacity). Supplied by the character each frame. Negative disables effort scaling.")]
+        public float effortRatio = -1f;
+        [Tooltip("Dynamic (momentum + inertia) reaction multiplier when the load is trivial for the performer.")]
+        public float dynamicReactionAtNoEffort = 0.3f;
+        [Tooltip("Dynamic (momentum + inertia) reaction multiplier when the load is at the performer's capacity.")]
+        public float dynamicReactionAtFullEffort = 1.25f;
+        [Tooltip("Static lean multiplier when the load is trivial for the performer.")]
+        public float staticLeanAtNoEffort = 0.6f;
+        [Tooltip("Static lean multiplier when the load is at the performer's capacity.")]
+        public float staticLeanAtFullEffort = 2.5f;
+        [Tooltip("Sideways lean away from a hand that is lifted higher than the other (e.g. one side curling while the other hangs), per kg per meter of height difference. Scaled by effort.")]
+        public float asymmetricLiftSideLean = 0.2f;
+        [Tooltip("Backward lean per kg per meter that the hands are lifted above their lowest point. Scaled by effort.")]
+        public float liftBackLean = 0.02f;
+
+        private float _lowestLeftHandY = float.MaxValue, _lowestRightHandY = float.MaxValue;
+
+        private Vector3 _smoothedLeftVel, _smoothedRightVel;
+        private float _debugEffortScale = 1f;
+        private Vector3 _debugInertia;
+        private Vector3 _debugLeftVel, _debugRightVel, _debugMomentum;
+        private float _debugSpeedGate;
 
         // Internal runtime caches for tracking local positions across frames
         private Vector3 _lastLeftHandLocalPos;
@@ -463,6 +524,11 @@ namespace Swole.API.Unity
             // 2. Pass the cushioned target into the spring loop and apply shifts
             SimulateSpring(deltaTime);
             ApplyProceduralOffsets();
+
+            if (debugPrintValues)
+            {
+                Debug.Log($"[WeightReaction] massL={leftHandMass:F2} massR={rightHandMass:F2} velL={_debugLeftVel.ToString("F3")} velR={_debugRightVel.ToString("F3")} momentum={_debugMomentum.ToString("F3")} inertia={_debugInertia.ToString("F3")} effort={effortRatio:F2}->{_debugEffortScale:F2} target={_targetLeverageOffset.ToString("F3")} current={_currentLeverageOffset.ToString("F3")} blend={reactionBlend:F2} speedGate={_debugSpeedGate:F2}");
+            }
         }
 
         private void CalculateRelativeLeverageForces(float deltaTime)
@@ -498,6 +564,10 @@ namespace Swole.API.Unity
 
             // Combine the automatic speed gate dampener with your manual external master variable field
             float finalActiveVelocityGain = globalVelocityMultiplier * speedGateFactor;
+            _debugSpeedGate = speedGateFactor;
+            _debugLeftVel = _debugRightVel = Vector3.zero;
+            Vector3 inertialForce = Vector3.zero;
+            float velSmoothing = handVelocitySmoothingTime > 0f ? 1f - Mathf.Exp(-deltaTime / handVelocitySmoothingTime) : 1f;
 
             // --- PROCESS LEFT HAND KINETICS ---
             if (leftHandTransform != null && leftHandMass > 0f)
@@ -522,6 +592,11 @@ namespace Swole.API.Unity
                 Vector3 leftHandLocalVel = (rawLeftLocalPos - _lastLeftHandLocalPos) / deltaTime;
                 leftHandLocalVel = Vector3.ClampMagnitude(leftHandLocalVel, maxHandVelocityCap);
                 leftHandLocalVel.y = 0f; // Isolate horizontal velocity vectors
+                _debugLeftVel = leftHandLocalVel;
+
+                Vector3 prevSmoothedL = _smoothedLeftVel;
+                _smoothedLeftVel = Vector3.Lerp(_smoothedLeftVel, leftHandLocalVel, velSmoothing);
+                inertialForce -= Vector3.ClampMagnitude((_smoothedLeftVel - prevSmoothedL) / deltaTime, maxHandAcceleration) * leftHandMass;
 
                 dynamicMomentumForce += leftHandLocalVel * leftHandMass * velocityImpetusScale * finalActiveVelocityGain;
 
@@ -552,6 +627,11 @@ namespace Swole.API.Unity
                 Vector3 rightHandLocalVel = (rawRightLocalPos - _lastRightHandLocalPos) / deltaTime;
                 rightHandLocalVel = Vector3.ClampMagnitude(rightHandLocalVel, maxHandVelocityCap);
                 rightHandLocalVel.y = 0f;
+                _debugRightVel = rightHandLocalVel;
+
+                Vector3 prevSmoothedR = _smoothedRightVel;
+                _smoothedRightVel = Vector3.Lerp(_smoothedRightVel, rightHandLocalVel, velSmoothing);
+                inertialForce -= Vector3.ClampMagnitude((_smoothedRightVel - prevSmoothedR) / deltaTime, maxHandAcceleration) * rightHandMass;
 
                 dynamicMomentumForce += rightHandLocalVel * rightHandMass * velocityImpetusScale * finalActiveVelocityGain;
 
@@ -559,16 +639,77 @@ namespace Swole.API.Unity
                 _lastRightHandPos = rightHandTransform.position;
             }
 
+            _debugMomentum = dynamicMomentumForce;
+
+            // keep tracking hands that carry no mass, so they don't produce a position jump (velocity/acceleration spike) when mass is added later
+            if (leftHandTransform != null && leftHandMass <= 0f) { _lastLeftHandLocalPos = rootTransform.InverseTransformPoint(leftHandTransform.position); _smoothedLeftVel = Vector3.zero; }
+            if (rightHandTransform != null && rightHandMass <= 0f) { _lastRightHandLocalPos = rootTransform.InverseTransformPoint(rightHandTransform.position); _smoothedRightVel = Vector3.zero; }
+
+            // inertial kick: the weight resisting changes in its motion pushes the body (strongest at rep turnarounds)
+            float effortScale = 1f;
+            if (effortRatio >= 0f && !float.IsNaN(effortRatio)) effortScale = Mathf.Lerp(dynamicReactionAtNoEffort, dynamicReactionAtFullEffort, Mathf.Clamp01(effortRatio));
+            _debugEffortScale = effortScale;
+
+            inertialForce.y = 0f;
+            inertialForce.x *= inertiaSideScale * finalActiveVelocityGain * effortScale;
+            inertialForce.z *= inertiaForwardScale * finalActiveVelocityGain * effortScale;
+            _debugInertia = inertialForce;
+            _leverageVelocity += inertialForce * Mathf.Clamp01(reactionBlend);
+
             totalStaticLeverage += leverageBiasOffset;
             totalStaticLeverage.y = 0f;
 
             // Pure, unified counter-balance leaning direction layout
             Vector3 cleanLeanVector = -totalStaticLeverage;
-            Vector3 staticPostureTarget = cleanLeanVector * leanWeight;
+            float staticEffortScale = effortRatio >= 0f && !float.IsNaN(effortRatio) ? Mathf.Lerp(staticLeanAtNoEffort, staticLeanAtFullEffort, Mathf.Clamp01(effortRatio)) : 1f;
 
-            // Stacks kinetic swing inertia smoothly on top of your steady-state balance targets
-            _targetLeverageOffset = staticPostureTarget + (dynamicMomentumForce * 0.1f);
-            _targetLeverageOffset.y = isolatedYawTorque;
+            // strain lean: a raised hand (working side) pulls the body toward it and back, harder the closer the load is to capacity
+            float leftLift = 0f, rightLift = 0f;
+            if (leftHandTransform != null && leftHandMass > 0f)
+            {
+                float y = rootTransform.InverseTransformPoint(leftHandTransform.position).y;
+                _lowestLeftHandY = Mathf.Min(_lowestLeftHandY, y);
+                leftLift = Mathf.Max(0f, y - _lowestLeftHandY) * leftHandMass;
+            }
+            else _lowestLeftHandY = float.MaxValue;
+            if (rightHandTransform != null && rightHandMass > 0f)
+            {
+                float y = rootTransform.InverseTransformPoint(rightHandTransform.position).y;
+                _lowestRightHandY = Mathf.Min(_lowestRightHandY, y);
+                rightLift = Mathf.Max(0f, y - _lowestRightHandY) * rightHandMass;
+            }
+            else _lowestRightHandY = float.MaxValue;
+            cleanLeanVector.x -= (leftLift - rightLift) * asymmetricLiftSideLean / Mathf.Max(0.0001f, leanWeight);
+            cleanLeanVector.z -= (leftLift + rightLift) * liftBackLean / Mathf.Max(0.0001f, leanWeight);
+
+            Vector3 staticPostureTarget = cleanLeanVector * (leanWeight * staticEffortScale);
+            staticPostureTarget.x *= staticLeanSideScale;
+            staticPostureTarget.z *= staticLeanForwardScale;
+
+            if (staticLeanHeadroom < 1f)
+            {
+                float headroom = Mathf.Max(0f, staticLeanHeadroom);
+                staticPostureTarget.z = SoftLimitToSpineRange(staticPostureTarget.z, spineRotationAxisScale.x * spineSensitivity, minSpineRotationAngles.x, maxSpineRotationAngles.x, headroom);
+                staticPostureTarget.x = SoftLimitToSpineRange(staticPostureTarget.x, spineRotationAxisScale.z * spineSensitivity, minSpineRotationAngles.z, maxSpineRotationAngles.z, headroom);
+            }
+
+            Vector3 momentumTarget = dynamicMomentumForce * 0.1f * effortScale;
+            momentumTarget.x *= momentumSideScale;
+            momentumTarget.z *= momentumForwardScale;
+
+            _targetLeverageOffset = staticPostureTarget + momentumTarget;
+            _targetLeverageOffset.y = isolatedYawTorque * twistScale;
+        }
+
+        /// <summary>Softly limits a leverage value so that, once mapped to spine degrees (value * degreesPerUnit), it stays within headroom * the clamp range on its side.</summary>
+        private static float SoftLimitToSpineRange(float value, float degreesPerUnit, float minDegrees, float maxDegrees, float headroom)
+        {
+            if (Mathf.Abs(degreesPerUnit) < 1e-6f) return value;
+            float degrees = value * degreesPerUnit;
+            float limit = (degrees >= 0f ? maxDegrees : -minDegrees) * headroom;
+            if (limit <= 0f) return 0f;
+            float limited = Mathf.Sign(degrees) * limit * (float)System.Math.Tanh(Mathf.Abs(degrees) / limit);
+            return limited / degreesPerUnit;
         }
 
         private void SimulateSpring(float deltaTime)

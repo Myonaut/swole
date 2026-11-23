@@ -8706,7 +8706,7 @@ GameObject:
   - component: {fileID: 1339329650}
   - component: {fileID: 1339329649}
   m_Layer: 0
-  m_Name: EDITOR (1)
+  m_Name: EDITOR LOCOMOTION F
   m_TagString: Untagged
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
@@ -9066,6 +9066,101 @@ CanvasRenderer:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 1375447070}
   m_CullTransparentMesh: 1
+--- !u!1 &1386710573
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 1386710575}
+  - component: {fileID: 1386710574}
+  m_Layer: 0
+  m_Name: EDITOR LADDER
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 0
+--- !u!114 &1386710574
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1386710573}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: b73005decbdbc2a489bc098027ab5f4a, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  loadInEditor: 0
+  loadInEditorNatively: 1
+  inEditorResetToBindpose: 0
+  inEditorMirrorAnims: 0
+  clipToLoad: {fileID: 6188486778063177217, guid: 10afbe4ebad03d543befa86e91e23ffc, type: 3}
+  clipsToLoad:
+  - {fileID: -384172057691722468, guid: af8da05be6fc32d42b6c8a3509aacde6, type: 3}
+  - {fileID: -6417989217049987097, guid: e63ae3230ae6b19448f97a2ad97453d2, type: 3}
+  - {fileID: -372886543114953343, guid: 1b207a984908a2d4faf6f93256092423, type: 3}
+  - {fileID: -7857300781708101546, guid: f91b8e30539d17542b15ee27a210280f, type: 3}
+  - {fileID: -8164984838707621217, guid: 6ad3d5d290250eb4da3dcb7ffca37c80, type: 3}
+  - {fileID: -3929578259866085698, guid: 30e1a268990eb574391d1c4e1347ad68, type: 3}
+  - {fileID: -2098126405159556457, guid: 3935bb7ba7177794d9e1cd56f52bf5c6, type: 3}
+  - {fileID: -3755309625677339561, guid: 5929dd4d2717152438da743d0a39640d, type: 3}
+  - {fileID: 7432364549943202316, guid: ae2e0e29b65097344ad0dc7996d34729, type: 3}
+  - {fileID: -162327163687007595, guid: f7bfefca43a7e6c469843faa67d97469, type: 3}
+  prefabToLoad: {fileID: 919132149155446097, guid: f3d078323ab376940b6fc44e737c09ac, type: 3}
+  additiveEditorScene: sc_RLD-Add
+  runtimeEditor: {fileID: 0}
+  setupErrorTextOutput: {fileID: 0}
+  setupErrorTextOutputTMP: {fileID: 0}
+  icon_bone: {fileID: 0}
+  icon_humanoidRig: {fileID: 0}
+  icon_mechanicalRig: {fileID: 0}
+  unboundRemapBoneColor: {r: 1, g: 0, b: 0, a: 1}
+  boundRemapBoneColor: {r: 0, g: 1, b: 0, a: 1}
+  unboundTargetBoneColor: {r: 0, g: 1, b: 1, a: 1}
+  boundTargetBoneColor: {r: 1, g: 0.5557295, b: 0.015686274, a: 1}
+  promptMessageYesNo: {fileID: 587451157}
+  promptMessageYesNoCancel: {fileID: 2051393391}
+  confirmationMessageWindow: {fileID: 0}
+  createPresetWindow: {fileID: 1496635966}
+  modelImportWindow: {fileID: 1178639908}
+  curveEditorWindow: {fileID: 551852284}
+  animationsWindow: {fileID: 961573032}
+  remapWindow: {fileID: 508255738908218973}
+  boneBindingsWindow: {fileID: 1917587990}
+  boneSelectionWindow: {fileID: 10208279}
+  rootMotionWindow: {fileID: 1623898929}
+  animatableImporterWindow: {fileID: 855781016}
+  animationBakeWindow: {fileID: 265843898}
+  animationBakeProgressBar: {fileID: 1226281594}
+  boneOverlayLayer: 29
+  boneRootPrototype: {fileID: 1230369212}
+  boneLeafPrototype: {fileID: 1440367527}
+  OnSetupSuccess:
+    m_PersistentCalls:
+      m_Calls: []
+  OnSetupFail:
+    m_PersistentCalls:
+      m_Calls: []
+--- !u!4 &1386710575
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1386710573}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1 &1400944901
 GameObject:
   m_ObjectHideFlags: 0
@@ -11758,19 +11853,47 @@ MonoBehaviour:
   loadInEditorNatively: 1
   inEditorResetToBindpose: 0
   inEditorMirrorAnims: 0
-  clipToLoad: {fileID: 6188486778063177217, guid: 10afbe4ebad03d543befa86e91e23ffc, type: 3}
+  clipToLoad: {fileID: 7400002, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
   clipsToLoad:
-  - {fileID: -384172057691722468, guid: af8da05be6fc32d42b6c8a3509aacde6, type: 3}
-  - {fileID: -6417989217049987097, guid: e63ae3230ae6b19448f97a2ad97453d2, type: 3}
-  - {fileID: -372886543114953343, guid: 1b207a984908a2d4faf6f93256092423, type: 3}
-  - {fileID: -7857300781708101546, guid: f91b8e30539d17542b15ee27a210280f, type: 3}
-  - {fileID: -8164984838707621217, guid: 6ad3d5d290250eb4da3dcb7ffca37c80, type: 3}
-  - {fileID: -3929578259866085698, guid: 30e1a268990eb574391d1c4e1347ad68, type: 3}
-  - {fileID: -2098126405159556457, guid: 3935bb7ba7177794d9e1cd56f52bf5c6, type: 3}
-  - {fileID: -3755309625677339561, guid: 5929dd4d2717152438da743d0a39640d, type: 3}
-  - {fileID: 7432364549943202316, guid: ae2e0e29b65097344ad0dc7996d34729, type: 3}
-  - {fileID: -162327163687007595, guid: f7bfefca43a7e6c469843faa67d97469, type: 3}
-  prefabToLoad: {fileID: 919132149155446097, guid: f3d078323ab376940b6fc44e737c09ac, type: 3}
+  - {fileID: 7400004, guid: b52825ddb24a82a47a0938b30bf593f5, type: 3}
+  - {fileID: 7400006, guid: b52825ddb24a82a47a0938b30bf593f5, type: 3}
+  - {fileID: 7400008, guid: b52825ddb24a82a47a0938b30bf593f5, type: 3}
+  - {fileID: 7400010, guid: b52825ddb24a82a47a0938b30bf593f5, type: 3}
+  - {fileID: 7400002, guid: b52825ddb24a82a47a0938b30bf593f5, type: 3}
+  - {fileID: 7400036, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400062, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400066, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400040, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400048, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400046, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400006, guid: 72bc559d4b44eb14bb687cefb4d1c638, type: 3}
+  - {fileID: 7400004, guid: 72bc559d4b44eb14bb687cefb4d1c638, type: 3}
+  - {fileID: 7400044, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400042, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400052, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400050, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400060, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400058, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400054, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400056, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400002, guid: e1a10e208460bd04ba003bff821cac3f, type: 3}
+  - {fileID: 7400006, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400010, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400004, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400008, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400012, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400034, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400030, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400014, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400020, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400022, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400002, guid: 72bc559d4b44eb14bb687cefb4d1c638, type: 3}
+  - {fileID: 7400000, guid: 72bc559d4b44eb14bb687cefb4d1c638, type: 3}
+  - {fileID: 7400018, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400016, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400024, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400026, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  prefabToLoad: {fileID: 100000, guid: af58dc7d0a875334ab3339a086077912, type: 3}
   additiveEditorScene: sc_RLD-Add
   runtimeEditor: {fileID: 0}
   setupErrorTextOutput: {fileID: 0}
@@ -15411,6 +15534,7 @@ SceneRoots:
   - {fileID: 1086901900}
   - {fileID: 1470033977}
   - {fileID: 1795159600}
+  - {fileID: 1386710575}
   - {fileID: 56536336}
   - {fileID: 1656099606}
   - {fileID: 1339329650}

@@ -1715,6 +1715,8 @@ namespace Swole.API.Unity.Animation
             private PropertyState[] propertyStates;
             private TransformStateReference[] transformStates;
             private float[] propertyMaskWeights;
+            /// <summary>Index into the animation's propertyAnimationCurves for each entry of propertyStates (unresolved or masked out curves are skipped, so the two arrays don't line up).</summary>
+            private int[] propertyCurveIndices;
 
             public void ApplyPropertyStates()
             {
@@ -1986,6 +1988,7 @@ namespace Swole.API.Unity.Animation
 
                     List<PropertyState> propertyStates_ = new List<PropertyState>();
                     List<float> propertyMaskWeights_ = new List<float>();
+                    List<int> propertyCurveIndices_ = new List<int>();
                     for (int a = 0; a < animation.propertyAnimationCurves.Length; a++) 
                     {
                         var curveInfo = animation.propertyAnimationCurves[a];
@@ -2006,9 +2009,11 @@ namespace Swole.API.Unity.Animation
 
                         propertyStates_.Add(state);
                         propertyMaskWeights_.Add(weight);
+                        propertyCurveIndices_.Add(a);
                     }
 
                     propertyStates = propertyStates_.ToArray();
+                    propertyCurveIndices = propertyCurveIndices_.ToArray();
 
                     propertyMaskWeights = propertyMaskWeights_.ToArray(); 
 
@@ -2101,6 +2106,8 @@ namespace Swole.API.Unity.Animation
             public bool IsApplyingRootMotion => rootMotionTransformCurveIndex >= 0;
             protected int rootMotionTransformCurveIndex;
             protected float rootMotionWeight = 1f;
+            /// <summary>Per-axis multiplier applied to the root translation this player produces. Defaults to one.</summary>
+            public Vector3 rootMotionMultiplier = Vector3.one;
             protected GetRootMotionDelegate getRootMotion;
             protected SetRootMotionDelegate setRootMotion;
             protected bool skipNextRootMotionUpdate;
@@ -2180,9 +2187,12 @@ namespace Swole.API.Unity.Animation
 
                 Quaternion alignment = beginning.localRotation * Quaternion.Inverse(current.localRotation); 
 
+                // only treat a backwards step as a loop wrap if it spans most of the cycle; small backwards steps come from parent controllers force-syncing time and must not add a whole cycle of root motion
+                const float wrapThreshold = 0.5f;
+
                 if (speed > 0)
                 {
-                    if (prevTime > time)
+                    if (prevTime - time > wrapThreshold)
                     {
                         var startA = mainCurve.Evaluate(prevTime);
                         var endA = mainCurve.Evaluate(curveEndTime); 
@@ -2207,7 +2217,7 @@ namespace Swole.API.Unity.Animation
                 } 
                 else if (speed < 0)
                 {
-                    if (time > prevTime)
+                    if (time - prevTime > wrapThreshold)
                     {
                         var startA = mainCurve.Evaluate(prevTime);
                         var endA = mainCurve.Evaluate(0f);
@@ -2232,7 +2242,7 @@ namespace Swole.API.Unity.Animation
                 }
                 
                 mix = rootMotionWeight * mix;
-                rootTranslation = rootTranslation * mix;
+                rootTranslation = Vector3.Scale(rootTranslation, rootMotionMultiplier) * mix;
                 rootRotation = Quaternion.SlerpUnclamped(Quaternion.identity, rootRotation, mix);
             }
             
@@ -2436,7 +2446,7 @@ namespace Swole.API.Unity.Animation
                             var state = propertyStates[a];
                             if (state == null) continue;
 
-                            var curveInfo = anim.propertyAnimationCurves[a];
+                            var curveInfo = anim.propertyAnimationCurves[propertyCurveIndices[a]];
 
                             IPropertyCurve mainCurve = null;
                             IPropertyCurve baseCurve = null;
@@ -2496,7 +2506,7 @@ namespace Swole.API.Unity.Animation
                             var state = propertyStates[a];
                             if (state == null) continue;
 
-                            var curveInfo = anim.propertyAnimationCurves[a];
+                            var curveInfo = anim.propertyAnimationCurves[propertyCurveIndices[a]];
 
                             IPropertyCurve mainCurve = null;
                             IPropertyCurve baseCurve = null;
@@ -2556,7 +2566,7 @@ namespace Swole.API.Unity.Animation
                             var state = propertyStates[a];
                             if (state == null) continue;
 
-                            var curveInfo = anim.propertyAnimationCurves[a];
+                            var curveInfo = anim.propertyAnimationCurves[propertyCurveIndices[a]];
 
                             IPropertyCurve mainCurve = null;
 
@@ -2596,7 +2606,7 @@ namespace Swole.API.Unity.Animation
                             var state = propertyStates[a];
                             if (state == null) continue;
 
-                            var curveInfo = anim.propertyAnimationCurves[a];
+                            var curveInfo = anim.propertyAnimationCurves[propertyCurveIndices[a]];
 
                             IPropertyCurve mainCurve = null;
 

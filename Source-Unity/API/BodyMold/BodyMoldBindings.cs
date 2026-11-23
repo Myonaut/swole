@@ -28,7 +28,11 @@ namespace Swole.API.Unity
 
 #if UNITY_EDITOR
             [SerializeField]
-            protected string originalMeshHash; 
+            protected string originalMeshHash;
+                        [SerializeField]
+                        protected string sourceContentHash;
+                        [NonSerialized]
+                        private bool checkedThisSession;
 #endif
 
 #if UNITY_EDITOR
@@ -234,9 +238,20 @@ namespace Swole.API.Unity
 
                 meshLod.mesh.UploadMeshData(false);
 
+                if (Application.isPlaying)
+                {
+                    // never write assets (and trigger an asset database refresh/reload) mid gameplay; keep the in-memory mesh instead
+                    regeneratedInPlayMode = true;
+                    return;
+                }
+
+                UnityEditor.AssetDatabase.DisallowAutoRefresh();
+                try
+                {
                 string assetDir = UnityEditor.AssetDatabase.GetAssetPath(originalMesh);
                 assetDir = Path.GetDirectoryName(assetDir);
                 string assetPath = Path.Combine(assetDir, meshLod.mesh.name + ".asset");
+                                Mesh existingAsset = null;
                 /*int j = 0;
                 while (UnityEditor.AssetDatabase.AssetPathExists(assetPath))
                 {
@@ -249,32 +264,74 @@ namespace Swole.API.Unity
                 if (UnityEditor.AssetDatabase.LoadAssetAtPath<Mesh>(assetPath) != null)
 #endif
                 {
-                    // This deletes the asset file and its corresponding .meta file
-                    UnityEditor.AssetDatabase.DeleteAsset(assetPath);
+                    // overwritten in place below so the asset keeps its GUID (deleting it would break every reference to the old mesh)
+                    existingAsset = UnityEditor.AssetDatabase.LoadAssetAtPath<Mesh>(assetPath);
                 } 
 
-                UnityEditor.AssetDatabase.CreateAsset(meshLod.mesh, assetPath);
+                if (existingAsset != null)
+                                {
+                                    UnityEditor.EditorUtility.CopySerialized(meshLod.mesh, existingAsset);
+                                    UnityEngine.Object.DestroyImmediate(meshLod.mesh);
+                                    meshLod.mesh = existingAsset;
+                                    UnityEditor.EditorUtility.SetDirty(existingAsset);
+                                }
+                                else
+                                {
+                                    UnityEditor.AssetDatabase.CreateAsset(meshLod.mesh, assetPath);
+                                }
                 var origPath = UnityEditor.AssetDatabase.GetAssetPath(originalMesh);
                 originalMeshHash = UnityEditor.AssetDatabase.GetAssetDependencyHash(origPath).ToString();
+                                sourceContentHash = ComputeSourceContentHash(bindings).ToString();
+                                checkedThisSession = true;
 
                 UnityEditor.EditorUtility.SetDirty(bindings);
                 UnityEditor.AssetDatabase.SaveAssets(); 
+                }
+                finally
+                {
+                    UnityEditor.AssetDatabase.AllowAutoRefresh();
+                }
+            }
+
+            [NonSerialized]
+            private bool regeneratedInPlayMode;
+
+            /// <summary>Hash of everything the generated mesh is derived from. Unlike the asset database dependency hash (which changes on any reimport, importer/Unity version change or material/texture dependency change), this only changes when the source mesh data or generation settings really change.</summary>
+            private Hash128 ComputeSourceContentHash(BodyMoldBindings bindings)
+            {
+                var hash = new Hash128();
+                if (originalMesh == null) return hash;
+
+                hash.Append(originalMesh.vertexCount);
+                hash.Append(originalMesh.vertices);
+                hash.Append(originalMesh.triangles);
+                hash.Append(originalMesh.subMeshCount);
+                hash.Append($"{bindings.eulerOffset}|{bindings.vertexIndexUVChannel}|{bindings.vertexIndexUVChannelElement}|{bindings.useUVsToFindClosestVertex}|{bindings.nearestVertexUVChannel}");
+                return hash;
             }
 #endif
 
             public Mesh GetMesh(BodyMoldBindings bindings)
             {
 #if UNITY_EDITOR
-                if (originalMesh != null)
+                if (originalMesh != null && !(Application.isPlaying && regeneratedInPlayMode && meshLod.mesh != null) && !(checkedThisSession && meshLod.mesh != null))
                 {
-                    bool flag = string.IsNullOrWhiteSpace(originalMeshHash) || meshLod.mesh == null;
+                    bool flag = meshLod.mesh == null || (string.IsNullOrWhiteSpace(originalMeshHash) && string.IsNullOrWhiteSpace(sourceContentHash));
                     if (!flag)
                     {
-                        var meshPath = UnityEditor.AssetDatabase.GetAssetPath(originalMesh);
-                        var meshHash = UnityEditor.AssetDatabase.GetAssetDependencyHash(meshPath);
-                        var origHash = Hash128.Parse(originalMeshHash);
-                        flag = meshHash != origHash; 
+                        var currentHash = ComputeSourceContentHash(bindings).ToString();
+                        if (string.IsNullOrWhiteSpace(sourceContentHash))
+                        {
+                            // generated before content hashing existed: adopt the current state instead of regenerating
+                            sourceContentHash = currentHash;
+                            if (!Application.isPlaying) UnityEditor.EditorUtility.SetDirty(bindings);
+                        }
+                        else
+                        {
+                            flag = currentHash != sourceContentHash;
+                        }
                     }
+                    checkedThisSession = true;
 
                     if (flag)
                     {
@@ -317,6 +374,52 @@ namespace Swole.API.Unity
             return generatedMesh.GetMesh(this);
         }
         public Mesh GetMesh() => GetMesh(0);
+
+        /// <summary>Makes sure every LOD's generated mesh asset exists and is up to date (regenerating if needed). Call in edit mode.</summary>
+        public void EnsureGenerated()
+        {
+            for (int a = 0; a < LodCount; a++) GetMesh(a);
+        }
+
+#if UNITY_EDITOR
+        [SerializeField, Tooltip("When toggled on, finds every BodyMoldBindings and MeshBindingData asset in the project and pre-generates/validates their meshes so nothing regenerates mid gameplay. Resets itself.")]
+        protected bool pregenerateAllBindingAssets;
+
+        protected void OnValidate()
+        {
+            if (!pregenerateAllBindingAssets) return;
+
+            pregenerateAllBindingAssets = false;
+            if (!Application.isPlaying) UnityEditor.EditorApplication.delayCall += PregenerateAllBindingAssets;
+        }
+
+        public static void PregenerateAllBindingAssets()
+        {
+            if (Application.isPlaying) return;
+
+            UnityEditor.AssetDatabase.DisallowAutoRefresh();
+            try
+            {
+                foreach (var guid in UnityEditor.AssetDatabase.FindAssets("t:BodyMoldBindings"))
+                {
+                    var asset = UnityEditor.AssetDatabase.LoadAssetAtPath<BodyMoldBindings>(UnityEditor.AssetDatabase.GUIDToAssetPath(guid));
+                    if (asset != null) asset.EnsureGenerated();
+                }
+                foreach (var guid in UnityEditor.AssetDatabase.FindAssets("t:MeshBindingData"))
+                {
+                    var asset = UnityEditor.AssetDatabase.LoadAssetAtPath<MeshBindingData>(UnityEditor.AssetDatabase.GUIDToAssetPath(guid));
+                    if (asset != null) asset.EnsureGenerated();
+                }
+            }
+            finally
+            {
+                UnityEditor.AssetDatabase.AllowAutoRefresh();
+            }
+
+            UnityEditor.AssetDatabase.SaveAssets();
+            Debug.Log("Pre-generated binding assets.");
+        }
+#endif
         public MeshLOD GetMeshLOD(int lod)
         {
             var generatedMesh = GetGeneratedMesh(lod);
@@ -359,8 +462,40 @@ namespace Swole.API.Unity
             [SerializeField]
 #endif
             protected string objectName;
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
+            protected string scenePath;
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
+            protected string hierarchyPath;
 
 #if UNITY_EDITOR
+            public string ScenePath => scenePath;
+
+            private static string GetHierarchyPath(Transform t)
+            {
+                string path = t.name;
+                for (t = t.parent; t != null; t = t.parent) path = t.name + "/" + path;
+                return path;
+            }
+
+            /// <summary>Like <see cref="Resolve"/>, but if the object can't be found and its scene is known but not loaded, opens that scene (asking to save modified scenes first) and tries again.</summary>
+            public SkinnedMeshRenderer ResolveOpeningScene()
+            {
+                var found = Resolve();
+                if (found != null || string.IsNullOrEmpty(scenePath)) return found;
+
+                var scene = UnityEditor.SceneManagement.EditorSceneManager.GetSceneByPath(scenePath);
+                if (!scene.isLoaded)
+                {
+                    if (!UnityEditor.SceneManagement.EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return null;
+                    UnityEditor.SceneManagement.EditorSceneManager.OpenScene(scenePath, UnityEditor.SceneManagement.OpenSceneMode.Single);
+                }
+                return Resolve();
+            }
+
             public static SceneRendererRef Create(SkinnedMeshRenderer renderer)
             {
                 if (renderer == null) return null;
@@ -368,7 +503,9 @@ namespace Swole.API.Unity
                 {
                     renderer = renderer,
                     instanceID = renderer.gameObject.GetInstanceID(),
-                    objectName = renderer.gameObject.name
+                    objectName = renderer.gameObject.name,
+                    scenePath = renderer.gameObject.scene.path,
+                    hierarchyPath = GetHierarchyPath(renderer.transform)
                 };
             }
 
@@ -389,6 +526,18 @@ namespace Swole.API.Unity
                     foreach (var r in allRenderers)
                     {
                         if (r != null && r.gameObject.GetInstanceID() == instanceID)
+                        {
+                            renderer = r;
+                            return renderer;
+                        }
+                    }
+                }
+
+                if (!string.IsNullOrEmpty(hierarchyPath))
+                {
+                    foreach (var r in allRenderers)
+                    {
+                        if (r != null && GetHierarchyPath(r.transform) == hierarchyPath && (string.IsNullOrEmpty(scenePath) || r.gameObject.scene.path == scenePath))
                         {
                             renderer = r;
                             return renderer;
@@ -522,6 +671,10 @@ namespace Swole.API.Unity
             [SerializeField]
 #endif
             public bool includeCoverageMask;
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
+            public bool bakeTuckDirections = true;
         }
 
 #if UNITY_EDITOR
@@ -533,6 +686,49 @@ namespace Swole.API.Unity
 
         public bool dynamicBoneWeights;
         public Vector3 eulerOffset; 
+
+        [Header("Tucking"), Tooltip("Minimum vertex position (bind space) baked by the generator. Used to skip tucks between meshes that aren't close together.")]
+        public Vector3 minVertexPosition;
+        [Tooltip("Maximum vertex position (bind space) baked by the generator. Used to skip tucks between meshes that aren't close together.")]
+        public Vector3 maxVertexPosition;
+        [HideInInspector, Tooltip("Per clothing vertex unit direction (bind space) pointing toward the closest reference body face. Used as the tuck direction.")]
+        public Vector3[] tuckDirections;
+        public bool HasVertexBounds => maxVertexPosition.x > minVertexPosition.x || maxVertexPosition.y > minVertexPosition.y || maxVertexPosition.z > minVertexPosition.z;
+        public bool HasTuckDirections => tuckDirections != null && tuckDirections.Length > 0;
+
+        [NonSerialized]
+        private ComputeBuffer tuckDirectionsBuffer;
+        /// <summary>Per vertex tuck direction buffer (float3). Falls back to inverted base normals if no directions were baked.</summary>
+        public ComputeBuffer TuckDirectionsBuffer
+        {
+            get
+            {
+                if (tuckDirectionsBuffer == null)
+                {
+                    TrackDisposables();
+                    var mesh = GetMesh(0);
+                    Vector3[] dirs = tuckDirections;
+                    if (dirs == null || dirs.Length != mesh.vertexCount)
+                    {
+                        var normals = mesh.normals;
+                        dirs = new Vector3[mesh.vertexCount];
+                        for (int a = 0; a < dirs.Length; a++) dirs[a] = normals == null || a >= normals.Length ? Vector3.zero : -normals[a];
+                    }
+                    tuckDirectionsBuffer = new ComputeBuffer(dirs.Length, UnsafeUtility.SizeOf(typeof(float3)), ComputeBufferType.Structured, ComputeBufferMode.Immutable);
+                    tuckDirectionsBuffer.SetData(dirs);
+                }
+
+                return tuckDirectionsBuffer;
+            }
+        }
+
+        /// <summary>Recomputes the min/max vertex positions from the base clothing mesh.</summary>
+        public void RecalculateVertexBounds()
+        {
+            var mesh = GetMesh(0);
+            if (mesh == null) return;
+            TuckUtils.CalculateBounds(mesh.vertices, out minVertexPosition, out maxVertexPosition);
+        }
 
         public BodyMeshBinding[] perBodyBindings;
 
@@ -866,6 +1062,12 @@ namespace Swole.API.Unity
             {
                 vertexWeldBuffer.Dispose();
                 vertexWeldBuffer = null;
+            }
+
+            if (tuckDirectionsBuffer != null)
+            {
+                tuckDirectionsBuffer.Dispose();
+                tuckDirectionsBuffer = null;
             }
 
             if (perBodyBindings != null)

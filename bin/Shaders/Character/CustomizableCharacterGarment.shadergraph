@@ -237,6 +237,9 @@
         },
         {
             "m_Id": "b2651685ec294424b70b029ded2506aa"
+        },
+        {
+            "m_Id": "1eeda23bedae40e7ad6827f32865d9eb"
         }
     ],
     "m_GroupDatas": [],
@@ -870,6 +873,20 @@
                     "m_Id": "d339fd95f0824388a89a6d9312f8145b"
                 },
                 "m_SlotId": 1
+            }
+        },
+        {
+            "m_OutputSlot": {
+                "m_Node": {
+                    "m_Id": "fa7ce1b0e66c4e4b9b3f681b950a90a2"
+                },
+                "m_SlotId": 2
+            },
+            "m_InputSlot": {
+                "m_Node": {
+                    "m_Id": "7028017306064912b1d602b00a860e37"
+                },
+                "m_SlotId": 0
             }
         },
         {
@@ -1521,6 +1538,40 @@
     "m_Slots": [
         {
             "m_Id": "9603711e0fa043e386f1f9c47eb5d8f8"
+        }
+    ],
+    "synonyms": [],
+    "m_Precision": 0,
+    "m_PreviewExpanded": false,
+    "m_DismissedVersion": 0,
+    "m_PreviewMode": 2,
+    "m_CustomColors": {
+        "m_SerializableColors": []
+    },
+    "m_Space": 0
+}
+
+{
+    "m_SGVersion": 0,
+    "m_Type": "UnityEditor.ShaderGraph.TangentVectorNode",
+    "m_ObjectId": "1eeda23bedae40e7ad6827f32865d9eb",
+    "m_Group": {
+        "m_Id": ""
+    },
+    "m_Name": "Tangent Vector",
+    "m_DrawState": {
+        "m_Expanded": true,
+        "m_Position": {
+            "serializedVersion": "2",
+            "x": -384.0,
+            "y": -18.0,
+            "width": 206.0,
+            "height": 130.0
+        }
+    },
+    "m_Slots": [
+        {
+            "m_Id": "4a3f482ea7174adfa662baefaf10110a"
         }
     ],
     "synonyms": [],
@@ -2680,6 +2731,29 @@
 {
     "m_SGVersion": 0,
     "m_Type": "UnityEditor.ShaderGraph.Vector3MaterialSlot",
+    "m_ObjectId": "4a3f482ea7174adfa662baefaf10110a",
+    "m_Id": 0,
+    "m_DisplayName": "Out",
+    "m_SlotType": 1,
+    "m_Hidden": false,
+    "m_ShaderOutputName": "Out",
+    "m_StageCapability": 3,
+    "m_Value": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 1.0
+    },
+    "m_DefaultValue": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 1.0
+    },
+    "m_Labels": []
+}
+
+{
+    "m_SGVersion": 0,
+    "m_Type": "UnityEditor.ShaderGraph.Vector3MaterialSlot",
     "m_ObjectId": "4b16523cd54c4c8bb59e8d02c13f02ca",
     "m_Id": 1,
     "m_DisplayName": "Out_VertexOS",
@@ -2730,6 +2804,29 @@
     "m_DefaultValue": 0.0,
     "m_Labels": [],
     "m_LiteralMode": false
+}
+
+{
+    "m_SGVersion": 0,
+    "m_Type": "UnityEditor.ShaderGraph.Vector3MaterialSlot",
+    "m_ObjectId": "55a1b9ff90cc43dc86bafc7cb88cd332",
+    "m_Id": 18,
+    "m_DisplayName": "noSkinPosition",
+    "m_SlotType": 1,
+    "m_Hidden": false,
+    "m_ShaderOutputName": "noSkinPosition",
+    "m_StageCapability": 3,
+    "m_Value": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+    },
+    "m_DefaultValue": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+    },
+    "m_Labels": []
 }
 
 {
@@ -2961,9 +3058,9 @@
         "m_Expanded": true,
         "m_Position": {
             "serializedVersion": "2",
-            "x": -874.9998779296875,
+            "x": -781.0,
             "y": -841.0,
-            "width": 131.99993896484376,
+            "width": 132.0,
             "height": 94.0
         }
     },
@@ -3199,9 +3296,9 @@
         "m_Expanded": true,
         "m_Position": {
             "serializedVersion": "2",
-            "x": -874.9998779296875,
-            "y": -675.0,
-            "width": 131.99993896484376,
+            "x": -781.0000610351563,
+            "y": -675.0000610351563,
+            "width": 132.00006103515626,
             "height": 94.0
         }
     },
@@ -3782,6 +3879,29 @@
 
 {
     "m_SGVersion": 0,
+    "m_Type": "UnityEditor.ShaderGraph.Vector3MaterialSlot",
+    "m_ObjectId": "860605142d9e4172899411cfe2653424",
+    "m_Id": 19,
+    "m_DisplayName": "noSkinNormal",
+    "m_SlotType": 1,
+    "m_Hidden": false,
+    "m_ShaderOutputName": "noSkinNormal",
+    "m_StageCapability": 3,
+    "m_Value": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+    },
+    "m_DefaultValue": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+    },
+    "m_Labels": []
+}
+
+{
+    "m_SGVersion": 0,
     "m_Type": "UnityEditor.ShaderGraph.DynamicValueMaterialSlot",
     "m_ObjectId": "861f0b1eca8d40e5a5cd4f43ddf8cedf",
     "m_Id": 0,
@@ -3999,6 +4119,29 @@
         "x": 0.0,
         "y": 0.0,
         "z": 1.0
+    },
+    "m_Labels": []
+}
+
+{
+    "m_SGVersion": 0,
+    "m_Type": "UnityEditor.ShaderGraph.Vector3MaterialSlot",
+    "m_ObjectId": "8e27a777f5504c3bbba82fd4004a7363",
+    "m_Id": 20,
+    "m_DisplayName": "noSkinTangent",
+    "m_SlotType": 1,
+    "m_Hidden": false,
+    "m_ShaderOutputName": "noSkinTangent",
+    "m_StageCapability": 3,
+    "m_Value": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+    },
+    "m_DefaultValue": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
     },
     "m_Labels": []
 }
@@ -4433,7 +4576,7 @@
     "m_Group": {
         "m_Id": ""
     },
-    "m_Name": "SkinBoundGarmentPreCalculated (Custom Function)",
+    "m_Name": "SkinBoundGarmentPreCalculatedOutputPreSkin (Custom Function)",
     "m_DrawState": {
         "m_Expanded": true,
         "m_Position": {
@@ -4445,27 +4588,6 @@
         }
     },
     "m_Slots": [
-        {
-            "m_Id": "f9997a22f13e4df09aacc197a0e0f25c"
-        },
-        {
-            "m_Id": "67bd9bc7fe9e41e0838f6519b6fb9f1a"
-        },
-        {
-            "m_Id": "97c3c82b77d648ef8591c3665ac9a353"
-        },
-        {
-            "m_Id": "16de72dab24c4961b47f85a2b3297a69"
-        },
-        {
-            "m_Id": "b4f6fdc0ee9644cc8fde48fece0da328"
-        },
-        {
-            "m_Id": "723c62600a42440a93944837753fc4a9"
-        },
-        {
-            "m_Id": "60a0495bd5604e6c8bb93d8d6ece96e2"
-        },
         {
             "m_Id": "4fee81a8bca142178b72d2e65c200bc6"
         },
@@ -4498,6 +4620,36 @@
         },
         {
             "m_Id": "b9ae331f3dc846a6bd2c9f43b65f52c6"
+        },
+        {
+            "m_Id": "f9997a22f13e4df09aacc197a0e0f25c"
+        },
+        {
+            "m_Id": "67bd9bc7fe9e41e0838f6519b6fb9f1a"
+        },
+        {
+            "m_Id": "97c3c82b77d648ef8591c3665ac9a353"
+        },
+        {
+            "m_Id": "16de72dab24c4961b47f85a2b3297a69"
+        },
+        {
+            "m_Id": "b4f6fdc0ee9644cc8fde48fece0da328"
+        },
+        {
+            "m_Id": "723c62600a42440a93944837753fc4a9"
+        },
+        {
+            "m_Id": "60a0495bd5604e6c8bb93d8d6ece96e2"
+        },
+        {
+            "m_Id": "55a1b9ff90cc43dc86bafc7cb88cd332"
+        },
+        {
+            "m_Id": "860605142d9e4172899411cfe2653424"
+        },
+        {
+            "m_Id": "8e27a777f5504c3bbba82fd4004a7363"
         }
     ],
     "synonyms": [
@@ -4512,7 +4664,7 @@
         "m_SerializableColors": []
     },
     "m_SourceType": 0,
-    "m_FunctionName": "SkinBoundGarmentPreCalculated",
+    "m_FunctionName": "SkinBoundGarmentPreCalculatedOutputPreSkin",
     "m_FunctionSource": "a5ea4d7c7aea97d4aa1d886d02fc89a3",
     "m_FunctionSourceUsePragmas": true,
     "m_FunctionBody": "Enter function body here..."

@@ -10,6 +10,7 @@ using Swole.API.Unity;
 using Swole.API.Unity.Animation;
 using Swole.Morphing;
 using Swole.API.Unity.Store;
+using Swole.Rendering;
 
 namespace Swole
 {
@@ -215,16 +216,18 @@ namespace Swole
 
         public GameObject Spawn(Transform root)
         {
+            GameObject mainObject = null; 
+
             switch (meshType)
             {
                 case CharacterAddition.MeshType.UnitySkinnedMesh:
                     var smr = SpawnAsSkinnedMeshRenderer(root);
-                    if (smr != null) return smr.gameObject;
+                    if (smr != null) mainObject = smr.gameObject;
                     break;
 
                 case CharacterAddition.MeshType.CustomizableCharacterMesh:
                     var ccm = SpawnAsCustomizableCharacterMesh(root);
-                    if (ccm != null) return ccm.GameObject; 
+                    if (ccm != null) mainObject = ccm.GameObject; 
                     break;
             }
 
@@ -237,13 +240,33 @@ namespace Swole
                     var go = GameObject.Instantiate(prefabSpawner.prefab, root);
                     go.transform.localPosition = prefabSpawner.positionInRoot;
                     go.transform.localRotation = Quaternion.Euler(prefabSpawner.rotationInRoot); 
-                    go.transform.localScale = prefabSpawner.scaleInRoot; 
+                    go.transform.localScale = prefabSpawner.scaleInRoot;
 
-                    return go;
+                    if (mainObject == null) 
+                    { 
+                        mainObject = go;
+                    } 
+                    else
+                    {
+                        var maskTargets = go.GetComponentsInChildren<DualSphereMaskTarget>(false);
+                        foreach(var mt in maskTargets)
+                        {
+                            if (mt != null) mt.NotifyControllersAndSaveRoot(root);
+                        }
+                    }
                 }
             }
 
-            return null;
+            if (mainObject != null)
+            {
+                var maskTargets = mainObject.GetComponentsInChildren<DualSphereMaskTarget>(false);
+                foreach (var mt in maskTargets)
+                {
+                    if (mt != null) mt.NotifyControllersAndSaveRoot(root); 
+                }
+            }
+
+            return mainObject;
         }
 
         [Header("Metadata")]

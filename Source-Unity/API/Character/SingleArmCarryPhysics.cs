@@ -368,6 +368,7 @@ namespace Swole.API.Unity
 
             Vector3 handPosition = handBone.position;
             Quaternion handRotation = handBone.rotation;
+            Vector3 incomingBendGoal = ikController.BendGoal.position;
             bool controllerWasActive = false;
 
             if (ikController.IsActive)
@@ -554,7 +555,7 @@ namespace Swole.API.Unity
             ikController.SetRotationWeight(controllerWasActive ? Mathf.LerpUnclamped(ikController.GetRotationWeight(), 1f, weight) : 1f);
 
             ikController.Target.position = calculatedTargetPos = proceduralTarget;
-            ikController.BendGoal.position = calculatedBendGoalPos = proceduralBendGoal;
+            ikController.BendGoal.position = calculatedBendGoalPos = Vector3.LerpUnclamped(incomingBendGoal, proceduralBendGoal, weight);
             ikController.Target.rotation = calculatedTargetRot = proceduralRotation;
 
             Vector3 stableForward = characterTransform.forward;

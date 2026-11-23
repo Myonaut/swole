@@ -1,4 +1,4 @@
-#pragma kernel BodyMold_VertexCloud
+﻿#pragma kernel BodyMold_VertexCloud
 #pragma kernel BodyMold_Triangle
 #pragma kernel BodyMold_SDF
 #pragma kernel BodyMold_TriangleSDF
@@ -12,10 +12,22 @@
 #pragma kernel PrepareLiveVertexData
 #pragma kernel PushBackBodyFromClothing
 #pragma kernel BodyMold_CopyDeltas
+#pragma kernel BodyMold_Tuck
+#pragma kernel BodyMold_TuckPrepareSource
+#pragma kernel BodyMold_TuckBound
 
 #pragma multi_compile_local _ USE_PROXY_NORMAL_DELTAS
 
 #include "SkinnedMeshData.hlsl"
+
+// Must match MeshBindingData.VertexBinding on the CPU
+struct VertexBindingGPU
+{
+    int triangleIndex;
+    float3 pad;
+    float4 vertexIndices;
+    float4 weights;
+};
 
 StructuredBuffer<VertexData> _ClothingBaseVertexData;
 StructuredBuffer<MeshVertexDelta> _ClothingVertexDeltasReadOnly;
@@ -2536,6 +2548,304 @@ void BodyMold_CopyDeltas(uint3 dtid : SV_DispatchThreadID)
     _ClothingVertexDeltas[dtid.x] = _Deltas[dtid.x];
 }
 
+// ---------------- Tucking ----------------
+// Pushes target clothing vertices along their baked tuck direction (toward the body) so they sit beneath a source clothing surface.
+// Positive clearance places the target beneath the source surface, negative clearance keeps it above/away from the body.
+// Normals are intentionally left untouched (tucked vertices are usually hidden and move very little).
+//
+// Pipeline (per source):
+//   1. BodyMold_TuckPrepareSource: deforms each source triangle once and stores its corner, edges, unit normal and an AABB expanded by the tuck reach.
+//   2. BodyMold_Tuck / BodyMold_TuckBound: each thread group builds the AABB of its target vertices, then streams the prepared triangles through groupshared
+//      memory in tiles, compacting each tile down to triangles whose expanded AABB overlaps the group AABB. Each vertex then also rejects triangles whose
+//      expanded AABB doesn't contain it before doing any plane/closest point math.
+
+#define TUCK_GROUP_SIZE 64
+
+struct TuckTriangle
+{
+    float3 a;
+    float3 e0; // b - a
+    float3 e1; // c - a
+    float3 n; // unit normal
+    float3 boundsMin; // expanded by tuck reach
+    float3 boundsMax;
+};
+
+StructuredBuffer<float3> _TuckDirections; // per target vertex (unit, points toward body)
+StructuredBuffer<VertexData> _TuckSourceBaseVertexData;
+StructuredBuffer<MeshVertexDelta> _TuckSourceDeltas;
+StructuredBuffer<int> _TuckSourceTriangles; // flat index list
+RWStructuredBuffer<TuckTriangle> _TuckPreparedTrianglesOut;
+StructuredBuffer<TuckTriangle> _TuckPreparedTriangles;
+StructuredBuffer<VertexData> _TuckBoundBaseVertexData; // bound mesh base vertices
+StructuredBuffer<VertexBindingGPU> _TuckBoundProxyBindings; // bound mesh -> target proxy bindings
+RWStructuredBuffer<float3> _TuckBoundOffsets; // output per bound mesh vertex
+StructuredBuffer<float3> _TuckProxyDirections; // proxy (mold) mesh tuck directions, used when the bound mesh has none baked
+int _TuckBoundUseProxyDirections;
+
+uint _TuckSourceTriangleCount;
+int _TuckSourceIndexOffset; // delta block offset for source
+int _TuckTargetIndexOffset; // delta block offset for target
+float _TuckClearance; // signed
+float _TuckMaxNormalDistance; // max distance along tuck direction to consider a source surface
+float _TuckFaceExpansion; // source faces are expanded by this distance (along their plane) so they also capture target vertices just past their borders
+float _TuckFaceExpansionFalloff; // distance (inside the expanded border) over which the tuck weight fades to zero
+float _TuckStrength; // 0..1
+
+[numthreads(256, 1, 1)]
+void BodyMold_TuckPrepareSource(uint3 dtid : SV_DispatchThreadID)
+{
+    uint tri = dtid.x;
+    if (tri >= _TuckSourceTriangleCount)
+        return;
+
+    uint baseIndex = tri * 3;
+    int i0 = _TuckSourceTriangles[baseIndex];
+    int i1 = _TuckSourceTriangles[baseIndex + 1];
+    int i2 = _TuckSourceTriangles[baseIndex + 2];
+
+    float3 a = _TuckSourceBaseVertexData[i0].position + _TuckSourceDeltas[i0 + _TuckSourceIndexOffset].positionDelta;
+    float3 b = _TuckSourceBaseVertexData[i1].position + _TuckSourceDeltas[i1 + _TuckSourceIndexOffset].positionDelta;
+    float3 c = _TuckSourceBaseVertexData[i2].position + _TuckSourceDeltas[i2 + _TuckSourceIndexOffset].positionDelta;
+
+    TuckTriangle t;
+    t.a = a;
+    t.e0 = b - a;
+    t.e1 = c - a;
+    float3 n = cross(t.e0, t.e1);
+    float nLenSq = dot(n, n);
+    t.n = nLenSq > 1e-20 ? n * rsqrt(nLenSq) : float3(0, 0, 0);
+
+    float reach = _TuckFaceExpansion + _TuckMaxNormalDistance;
+    if (nLenSq <= 1e-20)
+    {
+        // degenerate: make the bounds empty so it is always rejected
+        t.boundsMin = float3(1e20, 1e20, 1e20);
+        t.boundsMax = float3(-1e20, -1e20, -1e20);
+    }
+    else
+    {
+        t.boundsMin = min(a, min(b, c)) - reach;
+        t.boundsMax = max(a, max(b, c)) + reach;
+    }
+
+    _TuckPreparedTrianglesOut[tri] = t;
+}
+
+// Squared distance from p (assumed to lie on the triangle plane) to the triangle.
+float TuckDistSqToTriangle(float3 p, float3 a, float3 ab, float3 ac)
+{
+    float3 ap = p - a;
+    float d1 = dot(ab, ap);
+    float d2 = dot(ac, ap);
+    if (d1 <= 0 && d2 <= 0) return dot(ap, ap);
+
+    float3 bp = ap - ab;
+    float d3 = dot(ab, bp);
+    float d4 = dot(ac, bp);
+    if (d3 >= 0 && d4 <= d3) return dot(bp, bp);
+
+    float vc = d1 * d4 - d3 * d2;
+    if (vc <= 0 && d1 >= 0 && d3 <= 0)
+    {
+        float3 q = ap - ab * (d1 / (d1 - d3));
+        return dot(q, q);
+    }
+
+    float3 cp = ap - ac;
+    float d5 = dot(ab, cp);
+    float d6 = dot(ac, cp);
+    if (d6 >= 0 && d5 <= d6) return dot(cp, cp);
+
+    float vb = d5 * d2 - d1 * d6;
+    if (vb <= 0 && d2 >= 0 && d6 <= 0)
+    {
+        float3 q = ap - ac * (d2 / (d2 - d6));
+        return dot(q, q);
+    }
+
+    float va = d3 * d6 - d5 * d4;
+    if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0)
+    {
+        float3 q = bp - (ac - ab) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
+        return dot(q, q);
+    }
+
+    return 0; // inside
+}
+
+// Order preserving float <-> uint mapping (for groupshared InterlockedMin/Max on floats)
+uint TuckFloatToOrdered(float f)
+{
+    uint u = asuint(f);
+    return (u & 0x80000000) ? ~u : (u | 0x80000000);
+}
+float TuckOrderedToFloat(uint u)
+{
+    return asfloat((u & 0x80000000) ? (u & 0x7FFFFFFF) : ~u);
+}
+
+groupshared uint gsTuckMinX, gsTuckMinY, gsTuckMinZ;
+groupshared uint gsTuckMaxX, gsTuckMaxY, gsTuckMaxZ;
+groupshared uint gsTuckTileCount;
+groupshared TuckTriangle gsTuckTiles[TUCK_GROUP_SIZE];
+
+// Must be called by every thread in the group (contains barriers). Returns the offset to apply to targetPos.
+float3 ComputeTuckOffsetGroup(uint gi, bool valid, float3 targetPos, float3 tuckDir)
+{
+    float dirLenSq = dot(tuckDir, tuckDir);
+    valid = valid && dirLenSq > 1e-12 && _TuckStrength > 0;
+    tuckDir = valid ? tuckDir * rsqrt(dirLenSq) : float3(0, 0, 1);
+
+    if (gi == 0)
+    {
+        gsTuckMinX = 0xFFFFFFFF; gsTuckMinY = 0xFFFFFFFF; gsTuckMinZ = 0xFFFFFFFF;
+        gsTuckMaxX = 0; gsTuckMaxY = 0; gsTuckMaxZ = 0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    if (valid)
+    {
+        uint3 o = uint3(TuckFloatToOrdered(targetPos.x), TuckFloatToOrdered(targetPos.y), TuckFloatToOrdered(targetPos.z));
+        InterlockedMin(gsTuckMinX, o.x); InterlockedMin(gsTuckMinY, o.y); InterlockedMin(gsTuckMinZ, o.z);
+        InterlockedMax(gsTuckMaxX, o.x); InterlockedMax(gsTuckMaxY, o.y); InterlockedMax(gsTuckMaxZ, o.z);
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    bool groupHasAny = gsTuckMaxX != 0;
+    float3 groupMin = float3(TuckOrderedToFloat(gsTuckMinX), TuckOrderedToFloat(gsTuckMinY), TuckOrderedToFloat(gsTuckMinZ));
+    float3 groupMax = float3(TuckOrderedToFloat(gsTuckMaxX), TuckOrderedToFloat(gsTuckMaxY), TuckOrderedToFloat(gsTuckMaxZ));
+
+    float planarRadius = max(1e-6, _TuckFaceExpansion);
+    float planarRadiusSq = planarRadius * planarRadius;
+    float invFalloff = _TuckFaceExpansionFalloff > 0 ? 1.0 / min(_TuckFaceExpansionFalloff, planarRadius) : 0;
+
+    float bestWeight = 0;
+    float bestT = 0;
+    float bestAbsT = 1e20;
+
+    if (groupHasAny) // uniform across the group
+    {
+        for (uint tileStart = 0; tileStart < _TuckSourceTriangleCount; tileStart += TUCK_GROUP_SIZE)
+        {
+            if (gi == 0) gsTuckTileCount = 0;
+            GroupMemoryBarrierWithGroupSync();
+
+            uint triIndex = tileStart + gi;
+            if (triIndex < _TuckSourceTriangleCount)
+            {
+                TuckTriangle tri = _TuckPreparedTriangles[triIndex];
+                if (all(tri.boundsMin <= groupMax) && all(tri.boundsMax >= groupMin))
+                {
+                    uint slot;
+                    InterlockedAdd(gsTuckTileCount, 1, slot);
+                    gsTuckTiles[slot] = tri;
+                }
+            }
+            GroupMemoryBarrierWithGroupSync();
+
+            uint tileCount = gsTuckTileCount;
+            if (valid)
+            {
+                for (uint i = 0; i < tileCount; i++)
+                {
+                    TuckTriangle tri = gsTuckTiles[i];
+
+                    // per vertex rejection
+                    if (any(targetPos < tri.boundsMin) || any(targetPos > tri.boundsMax))
+                        continue;
+
+                    float nd = dot(tri.n, tuckDir);
+                    if (abs(nd) < 1e-4)
+                        continue;
+
+                    // signed distance along the tuck direction to the triangle plane
+                    float t = dot(tri.a - targetPos, tri.n) / nd;
+                    float absT = abs(t);
+                    if (absT > _TuckMaxNormalDistance || absT >= bestAbsT && bestWeight >= 1)
+                        continue;
+
+                    float3 hit = targetPos + tuckDir * t;
+                    float distSq = TuckDistSqToTriangle(hit, tri.a, tri.e0, tri.e1);
+                    if (distSq > planarRadiusSq)
+                        continue;
+
+                    float weight = invFalloff > 0 ? saturate((planarRadius - sqrt(distSq)) * invFalloff) : 1.0;
+                    if (weight > bestWeight + 1e-4 || (weight >= bestWeight - 1e-4 && absT < bestAbsT))
+                    {
+                        bestWeight = weight;
+                        bestT = t;
+                        bestAbsT = absT;
+                    }
+                }
+            }
+            GroupMemoryBarrierWithGroupSync();
+        }
+    }
+
+    if (!valid || bestWeight <= 0)
+        return float3(0, 0, 0);
+
+    float push = max(0, bestT + _TuckClearance);
+    return tuckDir * (push * bestWeight * saturate(_TuckStrength));
+}
+
+[numthreads(TUCK_GROUP_SIZE, 1, 1)]
+void BodyMold_Tuck(uint3 dtid : SV_DispatchThreadID, uint gi : SV_GroupIndex)
+{
+    uint id = dtid.x;
+    bool valid = id < _VertexCount;
+    uint safeId = valid ? id : 0;
+
+    uint idInBuffer = safeId + (uint)_TuckTargetIndexOffset;
+    MeshVertexDelta delta = _ClothingVertexDeltas[idInBuffer];
+    float3 targetPos = _ClothingBaseVertexData[safeId].position + delta.positionDelta;
+
+    float3 offset = ComputeTuckOffsetGroup(gi, valid, targetPos, _TuckDirections[safeId]);
+
+    if (valid && any(offset != 0))
+    {
+        delta.positionDelta += offset;
+        _ClothingVertexDeltas[idInBuffer] = delta;
+    }
+}
+
+[numthreads(TUCK_GROUP_SIZE, 1, 1)]
+void BodyMold_TuckBound(uint3 dtid : SV_DispatchThreadID, uint gi : SV_GroupIndex)
+{
+    uint id = dtid.x;
+    bool valid = id < _VertexCount;
+    uint safeId = valid ? id : 0;
+
+    VertexBindingGPU binding = _TuckBoundProxyBindings[safeId];
+    int3 vi = (int3)binding.vertexIndices.xyz + _TuckTargetIndexOffset;
+    float3 w = binding.weights.xyz;
+
+    float3 proxyDelta =
+        _ClothingVertexDeltasReadOnly[vi.x].positionDelta * w.x +
+        _ClothingVertexDeltasReadOnly[vi.y].positionDelta * w.y +
+        _ClothingVertexDeltasReadOnly[vi.z].positionDelta * w.z;
+
+    float3 existing = _TuckBoundOffsets[safeId];
+    float3 targetPos = _TuckBoundBaseVertexData[safeId].position + proxyDelta + existing;
+
+    float3 boundDir;
+    if (_TuckBoundUseProxyDirections > 0)
+    {
+        int3 pi = (int3)binding.vertexIndices.xyz;
+        boundDir = _TuckProxyDirections[pi.x] * w.x + _TuckProxyDirections[pi.y] * w.y + _TuckProxyDirections[pi.z] * w.z;
+    }
+    else
+    {
+        boundDir = _TuckDirections[safeId];
+    }
+
+    float3 offset = ComputeTuckOffsetGroup(gi, valid, targetPos, boundDir);
+
+    if (valid && any(offset != 0))
+        _TuckBoundOffsets[safeId] = existing + offset;
+}
+
 [numthreads(256, 1, 1)]
 void BodyMoldCloth_TriangleSDF(uint3 dtid : SV_DispatchThreadID)
 {
@@ -2869,7 +3179,7 @@ void AdjustSkinBindings(uint3 dtid : SV_DispatchThreadID)
     SkinInfluence skinB = _BodySkinBindings[tri.y];
     SkinInfluence skinC = _BodySkinBindings[tri.z];
 
-    // Collect all bone influences from the three vertices (up to 24 bones total: 3 vertices × 8 bones each)
+    // Collect all bone influences from the three vertices (up to 24 bones total: 3 vertices Ã— 8 bones each)
     // We need to accumulate weights for each unique bone index using barycentric interpolation
 
     // Use a simple array to store bone index/weight pairs (max 24 entries)

@@ -32,11 +32,19 @@ namespace Swole.API.Unity
 
         public const string bodyMatProp_finalWorldDeltas = "_FinalWorldDeltas"; 
 
+        public const string boundMatProp_tuckOffsets = "_BoundTuckOffsets";
+        public const string boundMatProp_useTuckOffsets = "_UseBoundTuckOffsets";
+
         public static void PrewarmMaterialBuffers(Material mat, bool asBoundToProxy)
         {
             if (!asBoundToProxy)
             {
                 mat.SetBuffer(clothingMatProp_skinBindings, PersistentJobDataTracker.GetEmptyGraphicsBuffer());
+            }
+            else
+            {
+                mat.SetBuffer(boundMatProp_tuckOffsets, PersistentJobDataTracker.GetEmptyGraphicsBuffer());
+                mat.SetInt(boundMatProp_useTuckOffsets, 0);
             }
             
             mat.SetBuffer(clothingMatProp_characterVertices, PersistentJobDataTracker.GetEmptyGraphicsBuffer());
@@ -98,6 +106,35 @@ namespace Swole.API.Unity
 
         public enum CollisionMode { VertexCloud = 0, Triangle = 1, SDF = 2, TriangleSDF = 3 }
         public CollisionMode collisionMode = CollisionMode.VertexCloud;
+
+        [Header("Tucking")]
+        [Tooltip("Enables the final tuck pass, which pushes this clothing beneath the clothing it is tucked under.")]
+        public bool enableTucking;
+        [Tooltip("Clothing meshes this clothing is explicitly tucked under.")]
+        public List<BodyMoldSystem> tuckUnder = new List<BodyMoldSystem>();
+        [Tooltip("Automatically tuck under any active mold system sharing the same root transform with a higher clothing layer.")]
+        public bool autoTuck;
+        [Tooltip("Higher layers are worn over lower layers (used by auto tucking).")]
+        public int clothingLayer;
+        [Tooltip("Signed clearance. Positive keeps the tucked vertex beneath the source surface by this distance; negative allows it to stay above/away from the body.")]
+        public float tuckClearance = 0.003f;
+        [Tooltip("Maximum distance along the tuck direction at which a source surface is considered.")]
+        public float tuckMaxNormalDistance = 0.05f;
+        [Tooltip("Source faces are expanded by this distance along their plane so they also capture tucked vertices just past their borders.")]
+        public float tuckFaceExpansion = 0.01f;
+        [Tooltip("Distance inside the expanded face border over which the tuck fades out.")]
+        public float tuckFaceExpansionFalloff = 0.008f;
+        [Range(0f, 1f)]
+        public float tuckStrength = 1f;
+        [Tooltip("Extra margin added when comparing the baked vertex bounds of two meshes. If the bounds don't intersect (with margin), the tuck against that source is skipped entirely.")]
+        public float tuckBoundsMargin = 0.05f;
+
+        protected static readonly List<BodyMoldSystem> activeSystems = new List<BodyMoldSystem>();
+        protected static int tuckNotifyDepth;
+
+        public event Action<BodyMoldSystem> OnMoldPublished;
+
+        protected readonly Dictionary<BoundMesh, ComputeBuffer> boundTuckOffsets = new Dictionary<BoundMesh, ComputeBuffer>();
 
         /// <summary>
         /// cbClothingOffsets: holds the current per-vertex offset/deformation applied to the clothing (Vector3 per vertex).
@@ -524,7 +561,7 @@ namespace Swole.API.Unity
         protected void UpdateClothingMaterials(ComputeBuffer currentOffsetsBuffer)
         {
             lastWrittenOffsetsBuffer = currentOffsetsBuffer;
-            if (hideIntermediateMolding && displayHasResult && cbClothingOffsetsDisplay != null) currentOffsetsBuffer = cbClothingOffsetsDisplay;
+            if ((hideIntermediateMolding || enableTucking) && displayHasResult && cbClothingOffsetsDisplay != null) currentOffsetsBuffer = cbClothingOffsetsDisplay;
 
             if (clothingMaterials != null)
             {
@@ -1079,6 +1116,10 @@ namespace Swole.API.Unity
 
             if (worldSpaceVertexDataBuffer != null) { worldSpaceVertexDataBuffer.Release(); worldSpaceVertexDataBuffer = null; }
 
+            foreach (var kvp in boundTuckOffsets) if (kvp.Value != null) kvp.Value.Release();
+            boundTuckOffsets.Clear();
+            if (tuckPreparedTriangles != null) { tuckPreparedTriangles.Release(); tuckPreparedTriangles = null; }
+
             if (boundMeshes != null)
             {
                 foreach (var bm in boundMeshes)
@@ -1623,6 +1664,7 @@ namespace Swole.API.Unity
 
         protected void OnEnable()
         {
+            if (!activeSystems.Contains(this)) activeSystems.Add(this);
             if (boundMeshes != null)
             {
                 foreach (var bm in boundMeshes)
@@ -1644,6 +1686,7 @@ namespace Swole.API.Unity
 
         protected void OnDisable()
         {
+            activeSystems.Remove(this);
             if (boundMeshes != null)
             {
                 foreach (var bm in boundMeshes)
@@ -1715,7 +1758,13 @@ namespace Swole.API.Unity
 
         protected void PublishMoldResult()
         {
-            if (!hideIntermediateMolding || lastWrittenOffsetsBuffer == null || cbClothingOffsetsDisplay == null) return;
+            if (lastWrittenOffsetsBuffer == null || cbClothingOffsetsDisplay == null) return;
+            if (!hideIntermediateMolding && !enableTucking)
+            {
+                NotifyMoldPublished();
+                return;
+            }
+
             try
             {
                 var cmd = CommandBufferPool.Get($"{nameof(BodyMoldSystem)}.{nameof(PublishMoldResult)}");
@@ -1725,6 +1774,9 @@ namespace Swole.API.Unity
                 cmd.SetComputeBufferParam(computeShader, kernel, "_ClothingVertexDeltas", cbClothingOffsetsDisplay);
                 cmd.SetComputeIntParam(computeShader, "_VertexCount", count);
                 cmd.DispatchCompute(computeShader, kernel, Mathf.CeilToInt(count / 256f), 1, 1);
+
+                if (enableTucking) DispatchTuck(cmd);
+
                 Graphics.ExecuteCommandBuffer(cmd);
                 cmd.Release();
 
@@ -1735,6 +1787,249 @@ namespace Swole.API.Unity
             {
                 Debug.LogException(ex);
             }
+
+            NotifyMoldPublished();
+        }
+
+        /// <summary>Final (published) offsets of this mold, including any tuck already applied.</summary>
+        public ComputeBuffer PublishedOffsetsBuffer => displayHasResult && cbClothingOffsetsDisplay != null ? cbClothingOffsetsDisplay : lastWrittenOffsetsBuffer;
+        public BodyMoldBindings Bindings => bindings;
+        public bool IsMolding => queuedIterations > 0 || queuedClothIterations > 0;
+
+        protected void NotifyMoldPublished()
+        {
+            OnMoldPublished?.Invoke(this);
+
+            if (tuckNotifyDepth > 8) return;
+            tuckNotifyDepth++;
+            try
+            {
+                for (int i = activeSystems.Count - 1; i >= 0; i--)
+                {
+                    var system = i < activeSystems.Count ? activeSystems[i] : null;
+                    if (system == null || ReferenceEquals(system, this) || !system.enableTucking) continue;
+                    if (system.IsTuckedUnder(this)) system.Retuck();
+                }
+            }
+            finally
+            {
+                tuckNotifyDepth--;
+            }
+        }
+
+        /// <summary>Re-applies the tuck pass on the last molded result (e.g. after a source clothing finishes molding).</summary>
+        public void Retuck()
+        {
+            if (!enableTucking || IsMolding || lastWrittenOffsetsBuffer == null) return;
+            PublishMoldResult();
+        }
+
+        public bool IsTuckedUnder(BodyMoldSystem source)
+        {
+            if (source == null || ReferenceEquals(source, this)) return false;
+            if (tuckUnder != null && tuckUnder.Contains(source)) return true;
+            return autoTuck && source.isActiveAndEnabled && source.rootTransform == rootTransform && source.clothingLayer > clothingLayer;
+        }
+
+        protected readonly List<BodyMoldSystem> tempTuckSources = new List<BodyMoldSystem>();
+        protected List<BodyMoldSystem> GatherTuckSources()
+        {
+            tempTuckSources.Clear();
+            if (tuckUnder != null)
+            {
+                foreach (var source in tuckUnder) if (source != null && !ReferenceEquals(source, this) && source.isActiveAndEnabled && !tempTuckSources.Contains(source)) tempTuckSources.Add(source);
+            }
+            if (autoTuck)
+            {
+                foreach (var source in activeSystems) if (IsTuckedUnder(source) && !tempTuckSources.Contains(source)) tempTuckSources.Add(source);
+            }
+            return tempTuckSources;
+        }
+
+        /// <summary>
+        /// Early rejection using the baked vertex bounds: if the two meshes' bounds don't intersect (expanded by the tuck reach and margin), the tuck is skipped entirely.
+        /// </summary>
+        protected bool VertexBoundsOverlap(Vector3 minA, Vector3 maxA, bool hasA, Vector3 minB, Vector3 maxB, bool hasB)
+        {
+            if (!hasA || !hasB) return true; // no usable data, can't reject
+            float margin = Mathf.Max(0f, tuckBoundsMargin) + Mathf.Max(0f, tuckMaxNormalDistance) + Mathf.Max(0f, tuckFaceExpansion);
+            return TuckUtils.BoundsOverlap(minA, maxA, minB, maxB, margin);
+        }
+
+        protected const int tuckPreparedTriangleStride = sizeof(float) * 3 * 6;
+        protected ComputeBuffer tuckPreparedTriangles;
+        protected static float3[] tuckZeroData;
+
+        protected void PrepareTuckSource(CommandBuffer cmd, BodyMoldSystem source, ComputeBuffer sourceOffsets, int sourceOffset)
+        {
+            var sourceBindings = source.bindings;
+            int triCount = sourceBindings.TrianglesBuffer.count / 3;
+            if (tuckPreparedTriangles == null || tuckPreparedTriangles.count < triCount)
+            {
+                if (tuckPreparedTriangles != null) tuckPreparedTriangles.Release();
+                tuckPreparedTriangles = new ComputeBuffer(Mathf.Max(1, triCount), tuckPreparedTriangleStride);
+            }
+
+            var kernel = computeShader.FindKernel("BodyMold_TuckPrepareSource");
+            cmd.SetComputeIntParam(computeShader, "_TuckSourceTriangleCount", triCount);
+            cmd.SetComputeIntParam(computeShader, "_TuckSourceIndexOffset", sourceOffset);
+            cmd.SetComputeFloatParam(computeShader, "_TuckMaxNormalDistance", Mathf.Max(0f, tuckMaxNormalDistance));
+            cmd.SetComputeFloatParam(computeShader, "_TuckFaceExpansion", Mathf.Max(0f, tuckFaceExpansion));
+            cmd.SetComputeBufferParam(computeShader, kernel, "_TuckSourceBaseVertexData", sourceBindings.VertexDataBuffer);
+            cmd.SetComputeBufferParam(computeShader, kernel, "_TuckSourceDeltas", sourceOffsets);
+            cmd.SetComputeBufferParam(computeShader, kernel, "_TuckSourceTriangles", sourceBindings.TrianglesBuffer);
+            cmd.SetComputeBufferParam(computeShader, kernel, "_TuckPreparedTrianglesOut", tuckPreparedTriangles);
+            cmd.DispatchCompute(computeShader, kernel, Mathf.Max(1, Mathf.CeilToInt(triCount / 256f)), 1, 1);
+        }
+
+        protected void SetTuckParams(CommandBuffer cmd, BodyMoldSystem source, int sourceIndexOffset, int targetIndexOffset, int vertexCount)
+        {
+            var sourceBindings = source.bindings;
+            cmd.SetComputeIntParam(computeShader, "_TuckSourceTriangleCount", sourceBindings.TrianglesBuffer.count / 3);
+            cmd.SetComputeIntParam(computeShader, "_TuckSourceIndexOffset", sourceIndexOffset);
+            cmd.SetComputeIntParam(computeShader, "_TuckTargetIndexOffset", targetIndexOffset);
+            cmd.SetComputeFloatParam(computeShader, "_TuckClearance", tuckClearance);
+            cmd.SetComputeFloatParam(computeShader, "_TuckMaxNormalDistance", Mathf.Max(0f, tuckMaxNormalDistance));
+            cmd.SetComputeFloatParam(computeShader, "_TuckFaceExpansion", Mathf.Max(0f, tuckFaceExpansion));
+            cmd.SetComputeFloatParam(computeShader, "_TuckFaceExpansionFalloff", Mathf.Max(0f, tuckFaceExpansionFalloff));
+            cmd.SetComputeFloatParam(computeShader, "_TuckStrength", tuckStrength);
+            cmd.SetComputeIntParam(computeShader, "_VertexCount", vertexCount);
+        }
+
+        protected void DispatchTuck(CommandBuffer cmd)
+        {
+            if (bindings == null || mainMesh == null) return;
+
+            var sources = GatherTuckSources();
+            int vertexCount = mainMesh.vertexCount;
+            bool anyBoundTucked = false;
+
+            var boundKernel = computeShader.FindKernel("BodyMold_TuckBound");
+            if (IsProxy)
+            {
+                foreach (var boundMesh in boundToProxy)
+                {
+                    if (boundMesh == null || boundMesh.Bindings == null) continue;
+                    var buffer = GetBoundTuckOffsetsBuffer(boundMesh);
+                    if (buffer != null)
+                    {
+                        if (tuckZeroData == null || tuckZeroData.Length < buffer.count) tuckZeroData = new float3[buffer.count];
+                        cmd.SetBufferData(buffer, tuckZeroData, 0, 0, buffer.count);
+                    }
+                }
+            }
+
+            if (sources.Count > 0)
+            {
+                var kernel = computeShader.FindKernel("BodyMold_Tuck");
+                foreach (var source in sources)
+                {
+                    var sourceBindings = source.bindings;
+                    var sourceOffsets = source.PublishedOffsetsBuffer;
+                    if (sourceBindings == null || sourceOffsets == null) continue;
+
+                    if (VertexBoundsOverlap(bindings.minVertexPosition, bindings.maxVertexPosition, bindings.HasVertexBounds, sourceBindings.minVertexPosition, sourceBindings.maxVertexPosition, sourceBindings.HasVertexBounds))
+                    {
+                        // tuck every molded offset block, matching the source block by shape id (falls back to the source base block)
+                        if (shapeIdToBufferIndexOffsets.Count <= 0)
+                        {
+                            DispatchTuckBlock(cmd, kernel, source, sourceOffsets, 0, 0, vertexCount);
+                        }
+                        else
+                        {
+                            bool didBaseBlock = false;
+                            foreach (var entry in shapeIdToBufferIndexOffsets)
+                            {
+                                int targetOffset = entry.Value.z;
+                                if (targetOffset == 0)
+                                {
+                                    if (didBaseBlock) continue;
+                                    didBaseBlock = true;
+                                }
+                                int sourceOffset = source.shapeIdToBufferIndexOffsets.TryGetValue(entry.Key, out var sourceEntry) ? sourceEntry.z : 0;
+                                if (sourceOffset + sourceBindings.VertexDataBuffer.count > sourceOffsets.count) sourceOffset = 0;
+                                DispatchTuckBlock(cmd, kernel, source, sourceOffsets, sourceOffset, targetOffset, vertexCount);
+                            }
+                        }
+                    }
+
+                    if (IsProxy)
+                    {
+                        bool preparedBase = false;
+                        foreach (var boundMesh in boundToProxy)
+                        {
+                            if (boundMesh == null) continue;
+                            var boundBindings = boundMesh.Bindings;
+                            // bound meshes purely follow their proxy (which is already tucked) unless they have their own baked tuck data
+                            if (boundBindings == null || !boundBindings.HasTuckDirections) continue;
+                            if (!boundTuckOffsets.TryGetValue(boundMesh, out var boundBuffer) || boundBuffer == null) continue;
+                            if (!VertexBoundsOverlap(boundBindings.minVertexPosition, boundBindings.maxVertexPosition, boundBindings.HasVertexBounds, sourceBindings.minVertexPosition, sourceBindings.maxVertexPosition, sourceBindings.HasVertexBounds)) continue;
+
+                            if (!preparedBase)
+                            {
+                                PrepareTuckSource(cmd, source, sourceOffsets, 0);
+                                preparedBase = true;
+                            }
+
+                            SetTuckParams(cmd, source, 0, 0, boundBuffer.count);
+                            cmd.SetComputeIntParam(computeShader, "_TuckBoundUseProxyDirections", 0);
+                            cmd.SetComputeBufferParam(computeShader, boundKernel, "_TuckProxyDirections", bindings.TuckDirectionsBuffer);
+                            cmd.SetComputeBufferParam(computeShader, boundKernel, "_TuckDirections", boundBindings.TuckDirectionsBuffer);
+                            cmd.SetComputeBufferParam(computeShader, boundKernel, "_TuckBoundBaseVertexData", boundBindings.VertexDataBuffer);
+                            cmd.SetComputeBufferParam(computeShader, boundKernel, "_TuckBoundProxyBindings", boundBindings.BindingsBuffer);
+                            cmd.SetComputeBufferParam(computeShader, boundKernel, "_TuckBoundOffsets", boundBuffer);
+                            cmd.SetComputeBufferParam(computeShader, boundKernel, "_ClothingVertexDeltasReadOnly", cbClothingOffsetsDisplay);
+                            cmd.SetComputeBufferParam(computeShader, boundKernel, "_TuckPreparedTriangles", tuckPreparedTriangles);
+                            cmd.DispatchCompute(computeShader, boundKernel, Mathf.CeilToInt(boundBuffer.count / 64f), 1, 1);
+                            anyBoundTucked = true;
+                        }
+                    }
+                }
+            }
+
+            if (IsProxy)
+            {
+                foreach (var boundMesh in boundToProxy)
+                {
+                    if (boundMesh == null) continue;
+                    boundTuckOffsets.TryGetValue(boundMesh, out var boundBuffer);
+                    foreach (var mat in boundMesh.Materials())
+                    {
+                        if (mat == null) continue;
+                        if (boundBuffer != null) mat.SetBuffer(boundMatProp_tuckOffsets, boundBuffer);
+                        mat.SetInt(boundMatProp_useTuckOffsets, anyBoundTucked && boundBuffer != null ? 1 : 0);
+                    }
+                }
+            }
+        }
+
+        protected void DispatchTuckBlock(CommandBuffer cmd, int kernel, BodyMoldSystem source, ComputeBuffer sourceOffsets, int sourceOffset, int targetOffset, int vertexCount)
+        {
+            if (targetOffset + vertexCount > cbClothingOffsetsDisplay.count) return;
+
+            PrepareTuckSource(cmd, source, sourceOffsets, sourceOffset);
+
+            SetTuckParams(cmd, source, sourceOffset, targetOffset, vertexCount);
+            cmd.SetComputeBufferParam(computeShader, kernel, "_ClothingBaseVertexData", bindings.VertexDataBuffer);
+            cmd.SetComputeBufferParam(computeShader, kernel, "_ClothingVertexDeltas", cbClothingOffsetsDisplay);
+            cmd.SetComputeBufferParam(computeShader, kernel, "_TuckDirections", bindings.TuckDirectionsBuffer);
+            cmd.SetComputeBufferParam(computeShader, kernel, "_TuckPreparedTriangles", tuckPreparedTriangles);
+            cmd.DispatchCompute(computeShader, kernel, Mathf.CeilToInt(vertexCount / 64f), 1, 1);
+        }
+
+        protected ComputeBuffer GetBoundTuckOffsetsBuffer(BoundMesh boundMesh)
+        {
+            var boundBindings = boundMesh.Bindings;
+            var mesh = boundBindings == null ? null : boundBindings.EditedMesh;
+            if (mesh == null) return null;
+
+            int count = Mathf.Max(1, mesh.vertexCount);
+            if (boundTuckOffsets.TryGetValue(boundMesh, out var buffer) && buffer != null && buffer.count == count) return buffer;
+            if (buffer != null) buffer.Release();
+
+            buffer = new ComputeBuffer(count, UnsafeUtility.SizeOf(typeof(float3)));
+            boundTuckOffsets[boundMesh] = buffer;
+            return buffer;
         }
 
         protected void UpdateB()

@@ -42,6 +42,7 @@ public class BodyMoldBindingWindow : EditorWindow
     bool includeCollisionTriangles = true;
     bool includePushBackVertices = true;
     bool includeCoverageMask = true;
+    bool bakeTuckDirections = true;
 
     BodyMoldBindings editingAsset;
 
@@ -79,10 +80,26 @@ public class BodyMoldBindingWindow : EditorWindow
         if (bindings == null) return;
 
         var window = GetWindow<BodyMoldBindingWindow>("Body Mold Bindings");
-        window.LoadFromAsset(bindings);
+        window.LoadFromAsset(bindings, true);
     }
 
-    void LoadFromAsset(BodyMoldBindings asset)
+    [MenuItem("CONTEXT/BodyMoldBindings/Regenerate Bindings From Saved Settings")]
+    public static void RegenerateBindings(MenuCommand command)
+    {
+        var bindings = command.context as BodyMoldBindings;
+        if (bindings == null) return;
+
+        var window = GetWindow<BodyMoldBindingWindow>("Body Mold Bindings");
+        window.LoadFromAsset(bindings, true);
+        if (window.clothingRenderer == null || window.bodyMeshAssets.Count == 0 || window.bodyMeshAssets.Exists(b => b.renderer == null))
+        {
+            EditorUtility.DisplayDialog("Cannot Regenerate", "Could not find the original clothing/body renderers (original scene missing or objects renamed). The window has been filled in; assign them manually and press Generate.", "OK");
+            return;
+        }
+        window.GenerateAndSave();
+    }
+
+    void LoadFromAsset(BodyMoldBindings asset, bool openScene = false)
     {
         if (asset == null) return;
 
@@ -90,7 +107,7 @@ public class BodyMoldBindingWindow : EditorWindow
         var settings = asset.GetGenerationSettings();
         if (settings == null) return;
 
-        clothingRenderer = settings.clothingRenderer != null ? settings.clothingRenderer.Resolve() : null;
+        clothingRenderer = settings.clothingRenderer != null ? (openScene ? settings.clothingRenderer.ResolveOpeningScene() : settings.clothingRenderer.Resolve()) : null;
         mainClothingMeshScreenRelativeTransitionHeight = settings.mainClothingMeshScreenRelativeTransitionHeight;
 
         additionalClothingLODs.Clear();
@@ -121,7 +138,7 @@ public class BodyMoldBindingWindow : EditorWindow
             foreach (var body in settings.bodyMeshAssets)
             {
                 if (body == null) continue;
-                bodyMeshAssets.Add(new BodyMeshAsset() { renderer = body.renderer != null ? body.renderer.Resolve() : null, maskOnly = body.maskOnly, weight = body.weight });
+                bodyMeshAssets.Add(new BodyMeshAsset() { renderer = body.renderer != null ? (openScene ? body.renderer.ResolveOpeningScene() : body.renderer.Resolve()) : null, maskOnly = body.maskOnly, weight = body.weight });
             }
         }
 
@@ -131,6 +148,7 @@ public class BodyMoldBindingWindow : EditorWindow
         includeCollisionTriangles = settings.includeCollisionTriangles;
         includePushBackVertices = settings.includePushBackVertices;
         includeCoverageMask = settings.includeCoverageMask;
+        bakeTuckDirections = settings.bakeTuckDirections;
     }
 
     void OnGUI()
@@ -221,6 +239,7 @@ public class BodyMoldBindingWindow : EditorWindow
         includeCollisionTriangles = EditorGUILayout.ToggleLeft("Include Collision Tris", includeCollisionTriangles);
         includePushBackVertices = EditorGUILayout.ToggleLeft("Include Push Back Vertices", includePushBackVertices);
         includeCoverageMask = EditorGUILayout.ToggleLeft("Include Coverage Mask", includeCoverageMask); 
+        bakeTuckDirections = EditorGUILayout.ToggleLeft(new GUIContent("Bake Tuck Directions", "Bake per vertex directions toward the closest face of the first non-mask body mesh (used by the tuck pass)."), bakeTuckDirections);
 
         GUILayout.Space(8);
         if (GUILayout.Button("Generate Bindings and Save Asset"))
@@ -287,6 +306,23 @@ public class BodyMoldBindingWindow : EditorWindow
             tempAsset.nearestVertexUVChannel = nearestVertexUVChannel;
             tempAsset.dynamicBoneWeights = dynamicBoneWeights;
             tempAsset.eulerOffset = eulerOffset;
+
+            // Tucking data: per vertex direction toward the closest reference body face + vertex bounds (molded mesh space)
+            {
+                var rot = Quaternion.Euler(eulerOffset);
+                var srcVerts = clothingRenderer.sharedMesh.vertices;
+                for (int v = 0; v < srcVerts.Length; v++) srcVerts[v] = rot * srcVerts[v];
+                TuckUtils.CalculateBounds(srcVerts, out tempAsset.minVertexPosition, out tempAsset.maxVertexPosition);
+
+                BodyMeshAsset referenceBody = null;
+                foreach (var b in bodyList) if (!b.maskOnly) { referenceBody = b; break; }
+                if (bakeTuckDirections && referenceBody != null)
+                {
+                    EditorUtility.DisplayProgressBar("Body Mold Bindings", "Baking tuck directions...", 0.9f);
+                    tempAsset.tuckDirections = BodyMoldBindingGenerator.GenerateTuckDirections(clothingRenderer, referenceBody.renderer, rot);
+                    EditorUtility.ClearProgressBar();
+                }
+            }
             tempAsset.perBodyBindings = new BodyMoldBindings.BodyMeshBinding[bodyList.Count];
 
             for (int i = 0; i < bodyList.Count; i++)
@@ -328,7 +364,8 @@ public class BodyMoldBindingWindow : EditorWindow
                 distanceBindingWeight = distanceBindingWeight,
                 includeCollisionTriangles = includeCollisionTriangles,
                 includePushBackVertices = includePushBackVertices,
-                includeCoverageMask = includeCoverageMask
+                includeCoverageMask = includeCoverageMask,
+                bakeTuckDirections = bakeTuckDirections
             };
             for (int a = 0; a < additionalClothingLODs.Count; a++)
             {

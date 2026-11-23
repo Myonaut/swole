@@ -166,6 +166,15 @@ namespace Swole.API.Animation
             public bool useSeperateRightFootHeightSamplesPerSecond;
             public int rightFootHeightSamplesPerSecond;
 
+            [Tooltip("Use this animation's own root motion multiplier instead of the one inherited from the data that owns it.")]
+            public bool overrideRootMotionMultiplier;
+            public Vector3 rootMotionMultiplier = Vector3.one;
+
+            /// <summary>Multiplier inherited from the data that owns this asset entry, assigned at controller generation.</summary>
+            [NonSerialized]
+            public Vector3 inheritedRootMotionMultiplier = Vector3.one;
+            public Vector3 EffectiveRootMotionMultiplier => overrideRootMotionMultiplier ? rootMotionMultiplier : inheritedRootMotionMultiplier;
+
             [NonSerialized]
             private CustomAnimation asset;
             public CustomAnimation Asset
@@ -583,6 +592,7 @@ namespace Swole.API.Animation
                 if (animAsset != null)
                 {
                     instance.Animation = animAsset.Asset;
+                    instance.rootMotionMultiplier = Vector3.Scale(hasRawData ? rawData.rootMotionMultiplier : Vector3.one, animAsset.EffectiveRootMotionMultiplier);
                     if (hasRawData)
                     {
                         instance.normalizedTimeStart = rawData.normalizedTimeStart;

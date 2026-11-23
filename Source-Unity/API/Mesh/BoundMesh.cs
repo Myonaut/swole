@@ -21,6 +21,7 @@ namespace Swole.API.Unity
 
         [SerializeField]
         protected MeshBindingData bindings; 
+        public MeshBindingData Bindings => bindings;
 
         [Serializable]
         public class TargetRenderer : IDisposable

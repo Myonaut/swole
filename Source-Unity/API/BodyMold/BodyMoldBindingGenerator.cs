@@ -15,6 +15,36 @@ namespace Swole.Modding
     {
 
         private static readonly Dictionary<string, int> boneNameIndexConverter = new Dictionary<string, int>();
+
+        /// <summary>
+        /// Bakes per clothing vertex tuck directions that point toward the closest face of the reference (body) mesh.
+        /// Both meshes are evaluated in world space using their current renderer transforms (as laid out in the generation scene), and the
+        /// resulting directions are converted into the molded clothing mesh space (clothing local space rotated by clothingToBodyRot).
+        /// </summary>
+        public static Vector3[] GenerateTuckDirections(SkinnedMeshRenderer clothing, SkinnedMeshRenderer referenceBody, Quaternion clothingToBodyRot)
+        {
+            if (clothing == null || clothing.sharedMesh == null || referenceBody == null || referenceBody.sharedMesh == null) return null;
+
+            var clothingTransform = clothing.transform;
+            var bodyTransform = referenceBody.transform;
+
+            var clothingVerts = clothing.sharedMesh.vertices;
+            var worldClothing = new Vector3[clothingVerts.Length];
+            for (int i = 0; i < clothingVerts.Length; i++) worldClothing[i] = clothingTransform.TransformPoint(clothingVerts[i]);
+
+            var bodyVerts = referenceBody.sharedMesh.vertices;
+            for (int i = 0; i < bodyVerts.Length; i++) bodyVerts[i] = bodyTransform.TransformPoint(bodyVerts[i]);
+
+            var dirs = TuckUtils.ComputeTuckDirections(worldClothing, bodyVerts, referenceBody.sharedMesh.triangles);
+            if (dirs == null) return null;
+
+            for (int i = 0; i < dirs.Length; i++)
+            {
+                dirs[i] = (clothingToBodyRot * clothingTransform.InverseTransformDirection(dirs[i])).normalized;
+            }
+
+            return dirs;
+        }
         public static void GenerateBindingsForBodies(SkinnedMeshRenderer clothing, string optionalBindingShapeName, float optionalBindingShapeWeight, ClothingEditor.WeightedRenderer[] bodies, Quaternion clothingToBodyRot, out int[][] localIndicesPerBody, out int4[][] indicesPerBody, out float4[][] weightsPerBody, out Triangles32[][] collisionTriangles, out PushBackVertex[][] pushBackVertices, out MaskedVertex[][] maskedVertices, bool includeCollisionTriangles = true, bool includePushBackVertices = true, bool includeCoverageMask = true, string clothingVertexMaskName = null, float distanceBindingWeight = 0.1f, bool maskByDistanceToFirst = false)
         {
             if (bodies == null) throw new ArgumentNullException(nameof(bodies));

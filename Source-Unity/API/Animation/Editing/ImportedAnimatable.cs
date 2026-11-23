@@ -235,6 +235,8 @@ namespace Swole.API.Unity.Animation
 
                 autoFlexer = instance.GetComponentInChildren<CharacterMuscleAutoFlexer>(true);
                 if (autoFlexer != null) autoFlexer.DisableValueResets();  
+
+                proceduralComponents = ProceduralAnimationUtils.FindAll(instance);
             }
 
             DisablePlaybackOnlyDevices();
@@ -1096,8 +1098,19 @@ namespace Swole.API.Unity.Animation
         [NonSerialized]
         public CharacterMuscleAutoFlexer autoFlexer;
 
+        [NonSerialized]
+        public IProcedurallyAnimated[] proceduralComponents;
+
         protected void TogglePlaybackOnlyDevices(bool enabled)
         {
+            if (proceduralComponents != null)
+            {
+                foreach (var procedural in proceduralComponents)
+                {
+                    if (procedural is UnityEngine.Object obj && obj == null) continue;
+                    procedural.ApplyAnimationEditorState(enabled);
+                }
+            }
             if (muscleProxy != null)
             {
                 muscleProxy.disableMassOffsetsAsEditor = !enabled;

@@ -14,8 +14,14 @@ using Swole.API.Unity;
 using Swole.Script;
 using Swole.Morphing;
 
-public class JigglePhysics : MonoBehaviour, IExecutableBehaviour
+public class JigglePhysics : MonoBehaviour, IExecutableBehaviour, IProcedurallyAnimated
 {
+
+    public bool IsProceduralAnimationActive => isActiveAndEnabled;
+    public void SetProceduralAnimationActive(bool active) => enabled = active;
+    public bool AlwaysDisabledInAnimationEditor => false;
+    public bool EnabledDuringAnimationEditorPlayback => true;
+    public bool DisabledWhileNotInPlayback => true;
 
     [Serializable]
     public enum CharacterGroupTarget

@@ -501,10 +501,14 @@ namespace Swole.API.Unity.Animation
             clone.remapTimeOverrideParameterDstMax = remapTimeOverrideParameterDstMax;
             clone.remapTimeOverrideParameterClampMin = remapTimeOverrideParameterClampMin;
             clone.remapTimeOverrideParameterClampMax = remapTimeOverrideParameterClampMax; 
+            clone.rootMotionMultiplier = rootMotionMultiplier;
 
             return clone;
 
         }
+
+        [SerializeField]
+        public Vector3 rootMotionMultiplier = Vector3.one;
 
         [SerializeField]
         public float normalizedTimeStart;
@@ -729,6 +733,7 @@ namespace Swole.API.Unity.Animation
                 m_animationPlayer.Paused = false;
                 m_animationPlayer.LoopMode = loopMode;
                 m_animationPlayer.OverrideTime = false;
+                if (m_animationPlayer is CustomAnimation.Player customPlayer) customPlayer.rootMotionMultiplier = rootMotionMultiplier;
                 m_animationPlayer.SetTime(normalizedTimeStart * m_animationPlayer.LengthInSeconds, true);
 
                 if (combineMasks)
@@ -1583,13 +1588,15 @@ namespace Swole.API.Unity.Animation
             if (MotionParts != null)
             {
 
-                foreach (var field in MotionParts)
+                bool hasDedicated = UseDedicatedChildForTime && TimeDedicatedChildIndex >= 0 && TimeDedicatedChildIndex < MotionParts.Length;
+                for (int a = 0; a < MotionParts.Length; a++)
                 {
-
+                    var field = MotionParts[a];
                     var controller = layer.GetMotionController(field.ControllerIndex);
                     if (controller == null) continue;
 
-                    controller.ForceSetLoopMode(layer, loopMode);
+                    // the composite's loop mode is derived from the dedicated time child only, so other children keep their own loop mode (e.g. looping additive overlays on top of a play-once base)
+                    controller.ForceSetLoopMode(layer, (!hasDedicated || a == TimeDedicatedChildIndex) ? loopMode : controller.GetLoopMode(layer));
 
                 }
 

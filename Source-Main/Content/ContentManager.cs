@@ -59,6 +59,7 @@ namespace Swole
         public const string folderNames_Packages = "packages";
         public const string folderNames_LocalPackages = "local";
         public const string folderNames_CachedPackages = "cache";
+        public const string folderNames_EmbeddedPackages = "EmbeddedPackages";
 
         public const string folderNames_Editors = "editors";
         public const string folderNames_AnimationEditor = "animation";
@@ -183,6 +184,71 @@ namespace Swole
 
         }
 
+        /// <summary>
+        /// When true, package loading only reads the manifest and file listing. Content files are loaded when they are first requested.
+        /// Anything that needs the full package (such as the PackageViewer) will force a full load by accessing ContentCount/GetContent.
+        /// </summary>
+        public static bool LazyLoadPackageContent = true;
+
+        /// <summary>
+        /// Gets the content type that a file will be loaded as, based on its extension. Returns null for non-content files.
+        /// </summary>
+        public static Type GetContentTypeFromFileName(string fileName)
+        {
+            if (string.IsNullOrEmpty(fileName)) return null;
+
+            #region ContentTypes
+            if (fileName.EndsWith(swoleFileExtension_Default) || fileName.EndsWith(fileExtension_JSON)) return typeof(JsonData);
+            if (fileName.EndsWith(swoleFileExtension_Script)) return typeof(SourceScript);
+            if (fileName.EndsWith(swoleFileExtension_Creation)) return typeof(Creation);
+            if (fileName.EndsWith(swoleFileExtension_GameplayExperience)) return typeof(GameplayExperience);
+#if BULKOUT_ENV
+            if (fileName.EndsWith(swoleFileExtension_Animation)) return typeof(CustomAnimation);
+            if (fileName.EndsWith(swoleFileExtension_Image)) return typeof(ImageAsset);
+            if (fileName.EndsWith(swoleFileExtension_Avatar)) return typeof(CustomAvatar);
+#endif
+            #endregion
+
+            return null;
+        }
+
+        private static bool IsPackageFileName(string fileName) => !string.IsNullOrEmpty(fileName) && (fileName.EndsWith(fileExtension_ZIP) || fileName.EndsWith(swoleFileExtension_Package));
+        private static bool IsImageFileName(string fileName) => !string.IsNullOrEmpty(fileName) && (fileName.EndsWith(fileExtension_PNG) || fileName.EndsWith(fileExtension_JPG) || fileName.EndsWith(fileExtension_GenericImage));
+
+        /// <summary>
+        /// Loads a single content object from raw file data. Used for on-demand loading of package content.
+        /// </summary>
+        private static IContent LoadContentFromData(PackageManifest manifest, Type fileType, string filePath, byte[] fileData, ICollection<byte[]> files, ICollection<Type> fileTypes, ICollection<string> filePaths, SwoleLogger logger)
+        {
+            if (fileType == null || fileData == null) return null;
+
+            #region ContentTypes
+            if (fileType == typeof(JsonData))
+            {
+                if (!string.IsNullOrEmpty(filePath) && !filePath.EndsWith(fileExtension_JSON))
+                {
+                    try
+                    {
+                        var jd = LoadContent<JsonData>(manifest, fileData, null, null, null, null, logger, false);
+                        if (jd.hasMetadata) return jd;
+                    }
+                    catch { }
+                }
+
+                return new JsonData(new ContentInfo() { name = string.IsNullOrEmpty(filePath) ? string.Empty : Path.GetFileNameWithoutExtension(filePath) }, DefaultJsonSerializer.StringEncoder.GetString(fileData), false, manifest);
+            }
+            if (fileType == typeof(SourceScript)) return LoadContent<SourceScript>(manifest, fileData, null, files, fileTypes, filePaths, logger);
+            if (fileType == typeof(Creation)) return LoadContent<Creation>(manifest, fileData, null, files, fileTypes, filePaths, logger);
+            if (fileType == typeof(GameplayExperience)) return LoadContent<GameplayExperience>(manifest, fileData, null, files, fileTypes, filePaths, logger);
+#if BULKOUT_ENV
+            if (fileType == typeof(CustomAnimation)) return LoadContent<CustomAnimation>(manifest, fileData, null, files, fileTypes, filePaths, logger);
+            if (fileType == typeof(ImageAsset)) return LoadContent<ImageAsset>(manifest, fileData, null, files, fileTypes, filePaths, logger);
+            if (fileType == typeof(CustomAvatar)) return LoadContent<CustomAvatar>(manifest, fileData, null, files, fileTypes, filePaths, logger);
+#endif
+            #endregion
+
+            return null;
+        }
         public static IContent LoadContent(bool addPackagesToLoadedPackages, PackageInfo packageInfo, FileInfo file, string localDir, SwoleLogger logger = null) => LoadContent(addPackagesToLoadedPackages, packageInfo, file.FullName, localDir, logger);
         public static IContent LoadContent(bool addPackagesToLoadedPackages, PackageInfo packageInfo, string path, string localDir, SwoleLogger logger = null) => LoadContentInternal(true, addPackagesToLoadedPackages, packageInfo, path, localDir, logger).GetAwaiter().GetResult();
         public static Task<IContent> LoadContentAsync(bool addPackagesToLoadedPackages, PackageInfo packageInfo, FileInfo file, string localDir, SwoleLogger logger = null) => LoadContentAsync(addPackagesToLoadedPackages, packageInfo, file.FullName, localDir, logger); 
@@ -739,6 +805,45 @@ namespace Swole
         }
 
         /// <summary>
+        /// Registers the content files of a local package directory for on-demand loading. Embedded packages are still loaded immediately.
+        /// </summary>
+        private static void RegisterLazyContent(bool addPackagesToLoadedPackages, DirectoryInfo dir, ContentPackage package, SwoleLogger logger = null)
+        {
+            try
+            {
+                var manifest = package.Manifest;
+                string localDir = dir.FullName;
+                var files = dir.EnumerateFiles("*", SearchOption.TopDirectoryOnly).Where(i => HasValidFileExtension(i.Name));
+                foreach (var file in files)
+                {
+                    if (file.Name.AsID() == commonFiles_Manifest.AsID()) continue;
+
+                    string path = file.FullName;
+                    if (IsPackageFileName(path))
+                    {
+                        LoadContent(addPackagesToLoadedPackages, manifest, file, localDir, logger);
+                        continue;
+                    }
+
+                    var type = GetContentTypeFromFileName(path);
+                    if (type == null) continue;
+
+                    package.AddLazyContent(Path.GetFileNameWithoutExtension(path), path, type, () => LoadContent(addPackagesToLoadedPackages, manifest, path, localDir, logger));
+                }
+                var dirs = dir.EnumerateDirectories("*", SearchOption.TopDirectoryOnly);
+                foreach (var subDir in dirs)
+                {
+                    if (DirectoryIsPackage(subDir)) continue; // Directory is its own package so ignore it
+                    RegisterLazyContent(addPackagesToLoadedPackages, subDir, package, logger);
+                }
+            }
+            catch (Exception e)
+            {
+                swole.LogError(e);
+            }
+        }
+
+        /// <summary>
         /// Loads a package locally by name and version.
         /// </summary>
         public static LocalPackage LoadLocalPackage(bool addToLoadedPackages, PackageIdentifier identity, SwoleLogger logger = null) => LoadLocalPackage(addToLoadedPackages, identity.name, identity.version, logger);
@@ -820,9 +925,18 @@ namespace Swole
                 }
 
                 // Load valid files and ignore the rest
-                List<IContent> content = new List<IContent>();
-                if (sync) LoadContent(addToLoadedPackages, packageDirectory, manifest, content, logger); else await LoadContentAsync(addToLoadedPackages, packageDirectory, manifest, content, logger);
-                package.Content = new ContentPackage(manifest, content, true);
+                if (LazyLoadPackageContent)
+                {
+                    var lazyPackage = new ContentPackage(manifest, (ICollection<IContent>)null, false);
+                    RegisterLazyContent(addToLoadedPackages, packageDirectory, lazyPackage, logger);
+                    package.Content = lazyPackage;
+                }
+                else
+                {
+                    List<IContent> content = new List<IContent>();
+                    if (sync) LoadContent(addToLoadedPackages, packageDirectory, manifest, content, logger); else await LoadContentAsync(addToLoadedPackages, packageDirectory, manifest, content, logger);
+                    package.Content = new ContentPackage(manifest, content, true);
+                }
                 //
                 
                 if (addToLoadedPackages) AddLocalPackage(package);
@@ -918,6 +1032,12 @@ namespace Swole
                         return default;
                     }
                 }
+                if (LazyLoadPackageContent)
+                {
+                    var lazyResult = TryLoadZipPackageLazily(addToLoadedPackages, sourcePath, cachedPath, logger, packageExpected, outputList, out bool handled);
+                    if (handled) return lazyResult;
+                }
+
                 if (sync)
                 {
                     swole.Engine.DecompressZIP(cachedPath, ref fileDescs, ref fileData);
@@ -938,6 +1058,155 @@ namespace Swole
 
             return default;
         }
+        /// <summary>
+        /// Loads a zip archive package by only reading its manifest and file listing. Content files are decompressed individually when requested.
+        /// 'handled' is false if the engine does not support per-entry zip access, in which case the caller should fall back to a full load.
+        /// </summary>
+        private static ExternalPackage TryLoadZipPackageLazily(bool addToLoadedPackages, string sourcePath, string cachedPath, SwoleLogger logger, bool packageExpected, IList<ExternalPackage> outputList, out bool handled)
+        {
+            handled = false;
+
+            var instance = Instance;
+            if (instance == null || string.IsNullOrEmpty(cachedPath) || !File.Exists(cachedPath)) return default;
+
+            var entries = new List<EngineHook.FileDescr>();
+            if (!swole.Engine.GetZIPEntries(cachedPath, entries)) return default;
+
+            string manifestEntry = null;
+            foreach (var entry in entries)
+            {
+                if (!string.IsNullOrEmpty(entry.fileName) && Path.GetFileName(entry.fileName).AsID() == commonFiles_Manifest.AsID())
+                {
+                    manifestEntry = entry.fileName;
+                    break;
+                }
+            }
+
+            handled = true;
+            string displayPath = string.IsNullOrEmpty(cachedPath) ? sourcePath : cachedPath;
+
+            bool notAPackage = string.IsNullOrEmpty(manifestEntry);
+            PackageManifest manifest = default;
+            if (!notAPackage)
+            {
+                var manifestFile = swole.Engine.ReadZIPEntry(cachedPath, manifestEntry);
+                if (manifestFile == null)
+                {
+                    notAPackage = true;
+                }
+                else
+                {
+                    manifest = PackageManifest.FromRaw(manifestFile);
+                }
+            }
+
+            if (notAPackage && packageExpected)
+            {
+                logger?.LogError($"Error loading external package from '{displayPath}' — Reason: No package manifest was provided!");
+                return default;
+            }
+
+            if (!notAPackage)
+            {
+                if (!manifest.NameIsValid)
+                {
+                    logger?.LogError($"Error loading external package from '{displayPath}' — Reason: Name in package manifest was invalid!");
+                    return default;
+                }
+
+                if (addToLoadedPackages)
+                {
+                    for (int a = 0; a < instance.externalPackages.Count; a++) if (instance.externalPackages[a] != null && instance.externalPackages[a].IsValid && instance.externalPackages[a].content.GetIdentityString() == manifest.GetIdentityString())
+                        {
+                            logger?.LogWarning($"Tried to load external package '{manifest}' from '{displayPath}' — but it was already loaded.");
+                            return default;
+                        }
+                }
+
+                if (string.IsNullOrEmpty(sourcePath))
+                {
+                    sourcePath = manifest.URL;
+                }
+                else
+                {
+                    var info = manifest.info;
+                    info.url = sourcePath;
+                    manifest.info = info;
+                }
+            }
+
+            // Embedded packages are loaded immediately, since they must be registered to be discoverable
+            foreach (var entry in entries)
+            {
+                if (!IsPackageFileName(entry.fileName)) continue;
+                var data = swole.Engine.ReadZIPEntry(cachedPath, entry.fileName);
+                if (data == null) continue;
+                var embeddedPackage = LoadPackageFromRaw(addToLoadedPackages, string.Empty, $"{cachedPath}{tags_EmbeddedPackage}", data, null, null, logger, false, outputList);
+                if (embeddedPackage != null && embeddedPackage.IsValid) logger?.Log($"Loaded embedded package '{embeddedPackage.content}' from '{embeddedPackage.cachedPath}'");
+            }
+
+            if (notAPackage) return default;
+
+            var package = new ExternalPackage();
+            package.cachedPath = cachedPath;
+            package.sourcePath = sourcePath;
+
+            var contentPackage = new ContentPackage(manifest, (ICollection<IContent>)null, false);
+
+            // Image files are only read when an image asset that may reference them is loaded
+            var imageEntries = new List<string>();
+            foreach (var entry in entries) if (IsImageFileName(entry.fileName)) imageEntries.Add(entry.fileName);
+
+            foreach (var entry in entries)
+            {
+                string entryName = entry.fileName;
+                if (string.IsNullOrEmpty(entryName) || entryName == manifestEntry) continue;
+
+                var type = GetContentTypeFromFileName(entryName);
+                if (type == null) continue;
+
+                string zipPath = cachedPath;
+                var pkgManifest = manifest;
+                contentPackage.AddLazyContent(Path.GetFileNameWithoutExtension(entryName), entryName, type, () =>
+                {
+                    var data = swole.Engine.ReadZIPEntry(zipPath, entryName);
+                    if (data == null) return null;
+
+                    List<byte[]> depFiles = null;
+                    List<Type> depTypes = null;
+                    List<string> depPaths = null;
+#if BULKOUT_ENV
+                    if (type == typeof(ImageAsset) && imageEntries.Count > 0)
+                    {
+                        depFiles = new List<byte[]>();
+                        depTypes = new List<Type>();
+                        depPaths = new List<string>();
+                        foreach (var imgEntry in imageEntries)
+                        {
+                            depFiles.Add(swole.Engine.ReadZIPEntry(zipPath, imgEntry));
+                            depTypes.Add(typeof(UnityEngine.Texture2D));
+                            depPaths.Add(imgEntry);
+                        }
+                    }
+#endif
+
+                    var contentObj = LoadContentFromData(pkgManifest, type, entryName, data, depFiles, depTypes, depPaths, logger);
+                    if (contentObj == null) return null;
+
+                    ContentExtensions.SetRelativePath(ref contentObj, ContentExtensions.GetRelativePathFromOriginPath(string.Empty, entryName).NormalizeDirectorySeparators());
+                    contentObj = contentObj.SetOriginPath($"{zipPath}@{Path.DirectorySeparatorChar}{entryName}".NormalizeDirectorySeparators());
+                    return contentObj;
+                });
+            }
+
+            package.content = contentPackage;
+
+            if (addToLoadedPackages) AddExternalPackage(package);
+            if (outputList != null) outputList.Add(package);
+
+            return package;
+        }
+
         /// <summary>
         /// Loads a package externally from data in memory.
         /// </summary>
@@ -1683,6 +1952,11 @@ namespace Swole
                 return ep;
             }
 
+            if (loadIfNotLoaded && TryLoadEmbeddedPackage(new PackageIdentifier(packageName, version), out var embp))
+            {
+                return embp;
+            }
+
             if (tryLiberalApproachOnFail)
             {
                 packageName = packageName.AsID();
@@ -1805,6 +2079,10 @@ namespace Swole
                 {
                     return ep.Content;
                 }
+                else if (TryLoadEmbeddedPackage(new PackageIdentifier(packageName, version), out var embp))
+                {
+                    return embp.Content;
+                }
             }
 
             if (tryLiberalApproachOnFail)
@@ -1834,6 +2112,7 @@ namespace Swole
             {
                 TryLoadPackageLocally(packageName, LocalPackageDirectory, true, out _);
                 TryLoadPackageExternally(packageName, CachedPackageDirectory, true, out _);
+                TryLoadEmbeddedPackage(packageName, out _);
             }
 
             if (useLiberalNames) packageName = packageName.AsID();
@@ -1988,7 +2267,7 @@ namespace Swole
 #endif
             }
         }
-        public static string EmbeddedPackageDirectoryPath => Path.Combine(AssetStreamingPath, "EmbeddedPackages");    
+        public static string EmbeddedPackageDirectoryPath => Path.Combine(AssetStreamingPath, folderNames_EmbeddedPackages); 
 
         protected DirectoryInfo localPackageDirectory;
         public static DirectoryInfo LocalPackageDirectory
@@ -2255,6 +2534,39 @@ namespace Swole
             }
 
             return loadedPackage != null;
+        }
+
+        /// <summary>
+        /// Try to load an embedded (native) package from the streaming assets embedded package directory. Only functional in BULKOUT_ENV.
+        /// </summary>
+        public static bool TryLoadEmbeddedPackage(PackageIdentifier packageId, out ExternalPackage loadedPackage)
+        {
+            loadedPackage = null;
+#if BULKOUT_ENV
+            string path = EmbeddedPackageDirectoryPath;
+            if (string.IsNullOrEmpty(path) || !Directory.Exists(path)) return false;
+
+            if (!TryLoadPackageExternally(packageId, new DirectoryInfo(path), false, out loadedPackage) || loadedPackage == null || !loadedPackage.IsValid) 
+            {
+                loadedPackage = null;
+                return false;
+            }
+
+            loadedPackage.isNativeContent = true;
+            if (!AddExternalPackage(loadedPackage))
+            {
+                var existing = FindExternalPackage(loadedPackage.GetIdentity(), false, false, false);
+                if (existing != null && existing.IsValid)
+                {
+                    if (!ReferenceEquals(existing, loadedPackage)) loadedPackage.Dispose();
+                    loadedPackage = existing;
+                }
+            }
+
+            return loadedPackage != null && loadedPackage.IsValid;
+#else
+            return false;
+#endif
         }
 
         private void ReloadLocalPackagesLocal()

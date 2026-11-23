@@ -2835,7 +2835,77 @@ namespace Swole
 
         public static void GenerateBindingData(Mesh sourceMesh, Mesh targetMesh, ParseBindingResultsDelegate callback, float normalPenalty = 0f, Vector3 sourceToTargetEulerRot = default) => GenerateBindingData(sourceMesh.vertices, normalPenalty > 0f ? sourceMesh.normals : null, targetMesh.vertices, normalPenalty > 0f ? targetMesh.normals : null, targetMesh.triangles, callback, normalPenalty, sourceToTargetEulerRot);
         public static void GenerateBindingData(IEnumerable<Vector3> sourceVertices, IEnumerable<Vector3> targetVertices, IEnumerable<int> targetTriangles, ParseBindingResultsDelegate callback, Vector3 sourceToTargetEulerRot = default) => GenerateBindingData(sourceVertices, null, targetVertices, null, targetTriangles, callback, 0.0f, sourceToTargetEulerRot);
+        /// <summary>Per vertex bone influences (up to 4) in a bone id space shared by the source and target meshes.</summary>
+        public struct BindingBoneWeights
+        {
+            public int4[] boneIds;
+            public float4[] weights;
+            public bool IsValid => boneIds != null && weights != null && boneIds.Length == weights.Length && boneIds.Length > 0;
+        }
+
+        /// <summary>
+        /// Builds source and target bone weights in a shared bone id space. Bones are matched by name when both bone arrays are provided, otherwise by bone index.
+        /// Returns false if either mesh has no bone weights.
+        /// </summary>
+        public static bool BuildBindingBoneWeights(Mesh sourceMesh, Transform[] sourceBones, Mesh targetMesh, Transform[] targetBones, out BindingBoneWeights sourceWeights, out BindingBoneWeights targetWeights)
+        {
+            sourceWeights = default;
+            targetWeights = default;
+            if (sourceMesh == null || targetMesh == null) return false;
+
+            var srcBW = sourceMesh.boneWeights;
+            var tgtBW = targetMesh.boneWeights;
+            if (srcBW == null || srcBW.Length != sourceMesh.vertexCount || tgtBW == null || tgtBW.Length != targetMesh.vertexCount || srcBW.Length == 0 || tgtBW.Length == 0) return false;
+
+            bool byName = sourceBones != null && targetBones != null && sourceBones.Length > 0 && targetBones.Length > 0;
+            int[] srcMap = null, tgtMap = null;
+            if (byName)
+            {
+                var nameToId = new Dictionary<string, int>();
+                int nextId = 0;
+                int[] Map(Transform[] bones)
+                {
+                    var map = new int[bones.Length];
+                    for (int b = 0; b < bones.Length; b++)
+                    {
+                        var bone = bones[b];
+                        if (bone == null) { map[b] = nextId++; continue; }
+                        if (!nameToId.TryGetValue(bone.name, out int id))
+                        {
+                            id = nextId++;
+                            nameToId[bone.name] = id;
+                        }
+                        map[b] = id;
+                    }
+                    return map;
+                }
+                srcMap = Map(sourceBones);
+                tgtMap = Map(targetBones);
+            }
+
+            BindingBoneWeights Convert(BoneWeight[] bw, int[] map)
+            {
+                int Remap(int index) => map == null ? index : (index >= 0 && index < map.Length ? map[index] : -1 - index);
+                var result = new BindingBoneWeights { boneIds = new int4[bw.Length], weights = new float4[bw.Length] };
+                for (int v = 0; v < bw.Length; v++)
+                {
+                    var w = bw[v];
+                    result.boneIds[v] = new int4(Remap(w.boneIndex0), Remap(w.boneIndex1), Remap(w.boneIndex2), Remap(w.boneIndex3));
+                    result.weights[v] = new float4(w.weight0, w.weight1, w.weight2, w.weight3);
+                }
+                return result;
+            }
+
+            sourceWeights = Convert(srcBW, srcMap);
+            targetWeights = Convert(tgtBW, tgtMap);
+            return true;
+        }
+
         public static void GenerateBindingData(IEnumerable<Vector3> sourceVertices, IEnumerable<Vector3> sourceNormals, IEnumerable<Vector3> targetVertices, IEnumerable<Vector3> targetNormals, IEnumerable<int> targetTriangles, ParseBindingResultsDelegate callback, float normalPenalty = 0f, Vector3 sourceToTargetEulerRot = default)
+            => GenerateBindingData(sourceVertices, sourceNormals, targetVertices, targetNormals, targetTriangles, callback, normalPenalty, sourceToTargetEulerRot, default, default, 0f);
+
+        /// <param name="boneWeightMix">0 = pure proximity (and normal) based binding, 1 = triangles whose bone weights differ from the source vertex are strongly penalized.</param>
+        public static void GenerateBindingData(IEnumerable<Vector3> sourceVertices, IEnumerable<Vector3> sourceNormals, IEnumerable<Vector3> targetVertices, IEnumerable<Vector3> targetNormals, IEnumerable<int> targetTriangles, ParseBindingResultsDelegate callback, float normalPenalty, Vector3 sourceToTargetEulerRot, BindingBoneWeights sourceBoneWeights, BindingBoneWeights targetBoneWeights, float boneWeightMix)
         {
             int i;
 
@@ -2859,7 +2929,51 @@ namespace Swole
             NativeArray<CalculateBindingWeightsJob.BindingOutput> results = new NativeArray<CalculateBindingWeightsJob.BindingOutput>(srcVerts.Length, Allocator.TempJob);
 
             JobHandle handle;
-            if (normalPenalty > 0f && targetNormals != null)
+            NativeArray<int4> srcBoneIds = default, tgtBoneIds = default;
+            NativeArray<float4> srcBoneW = default, tgtBoneW = default;
+            bool useBoneWeights = boneWeightMix > 0f && sourceBoneWeights.IsValid && targetBoneWeights.IsValid && sourceBoneWeights.boneIds.Length == srcVerts.Length && targetBoneWeights.boneIds.Length == tgtVerts.Length;
+            if (useBoneWeights)
+            {
+                bool useNormals = normalPenalty > 0f && sourceNormals != null && targetNormals != null;
+                if (useNormals)
+                {
+                    srcNormals = new NativeArray<float3>(sourceNormals.GetCount(), Allocator.TempJob);
+                    i = 0;
+                    foreach (var n in sourceNormals) srcNormals[i++] = sourceToTargetRot * n;
+
+                    tgtNormals = new NativeArray<float3>(targetNormals.GetCount(), Allocator.TempJob);
+                    i = 0;
+                    foreach (var n in targetNormals) tgtNormals[i++] = n;
+                }
+                else
+                {
+                    srcNormals = new NativeArray<float3>(1, Allocator.TempJob);
+                    tgtNormals = new NativeArray<float3>(1, Allocator.TempJob);
+                }
+
+                srcBoneIds = new NativeArray<int4>(sourceBoneWeights.boneIds, Allocator.TempJob);
+                srcBoneW = new NativeArray<float4>(sourceBoneWeights.weights, Allocator.TempJob);
+                tgtBoneIds = new NativeArray<int4>(targetBoneWeights.boneIds, Allocator.TempJob);
+                tgtBoneW = new NativeArray<float4>(targetBoneWeights.weights, Allocator.TempJob);
+
+                handle = new CalculateWeightsJobBoneAware
+                {
+                    sourceVertices = srcVerts,
+                    sourceNormals = srcNormals,
+                    targetVertices = tgtVerts,
+                    targetNormals = tgtNormals,
+                    targetTriangles = tgtTris,
+                    sourceBoneIds = srcBoneIds,
+                    sourceBoneWeights = srcBoneW,
+                    targetBoneIds = tgtBoneIds,
+                    targetBoneWeights = tgtBoneW,
+                    useNormals = useNormals,
+                    normalPenalty = normalPenalty,
+                    boneWeightMix = math.saturate(boneWeightMix),
+                    results = results
+                }.Schedule(srcVerts.Length, 64);
+            }
+            else if (normalPenalty > 0f && targetNormals != null)
             {
                 srcNormals = new NativeArray<float3>(sourceNormals.GetCount(), Allocator.TempJob);
                 i = 0;
@@ -2899,6 +3013,10 @@ namespace Swole
             tgtTris.Dispose();
             if (srcNormals.IsCreated) srcNormals.Dispose();
             if (tgtNormals.IsCreated) tgtNormals.Dispose();
+            if (srcBoneIds.IsCreated) srcBoneIds.Dispose();
+            if (srcBoneW.IsCreated) srcBoneW.Dispose();
+            if (tgtBoneIds.IsCreated) tgtBoneIds.Dispose();
+            if (tgtBoneW.IsCreated) tgtBoneW.Dispose();
             results.Dispose();
         }
 
@@ -2926,6 +3044,8 @@ namespace Swole
         }
         public static MeshBindingData GenerateBindingDataAsset(IEnumerable<Vector3> sourceVertices, IEnumerable<Vector3> targetVertices, IEnumerable<int> targetTriangles, Vector3 sourceToTargetEulerRot = default) => GenerateBindingDataAsset(sourceVertices, null, targetVertices, null, targetTriangles, 0.0f, sourceToTargetEulerRot);
         public static MeshBindingData GenerateBindingDataAsset(IEnumerable<Vector3> sourceVertices, IEnumerable<Vector3> sourceNormals, IEnumerable<Vector3> targetVertices, IEnumerable<Vector3> targetNormals, IEnumerable<int> targetTriangles, float normalPenalty = 0f, Vector3 sourceToTargetEulerRot = default)
+            => GenerateBindingDataAsset(sourceVertices, sourceNormals, targetVertices, targetNormals, targetTriangles, normalPenalty, sourceToTargetEulerRot, default, default, 0f);
+        public static MeshBindingData GenerateBindingDataAsset(IEnumerable<Vector3> sourceVertices, IEnumerable<Vector3> sourceNormals, IEnumerable<Vector3> targetVertices, IEnumerable<Vector3> targetNormals, IEnumerable<int> targetTriangles, float normalPenalty, Vector3 sourceToTargetEulerRot, BindingBoneWeights sourceBoneWeights, BindingBoneWeights targetBoneWeights, float boneWeightMix)
         {
             MeshBindingData asset = ScriptableObject.CreateInstance<MeshBindingData>();
             asset.eulerOffset = sourceToTargetEulerRot;
@@ -2956,8 +3076,22 @@ namespace Swole
 
             }
 
-            GenerateBindingData(sourceVertices, sourceNormals, targetVertices, targetNormals, targetTriangles, callback, normalPenalty, sourceToTargetEulerRot);  
+            GenerateBindingData(sourceVertices, sourceNormals, targetVertices, targetNormals, targetTriangles, callback, normalPenalty, sourceToTargetEulerRot, sourceBoneWeights, targetBoneWeights, boneWeightMix);  
 
+            return asset;
+        }
+
+        /// <summary>Generates a binding asset, optionally scoring candidate triangles by bone weight similarity (bones matched by name when both bone arrays are provided, otherwise by index).</summary>
+        public static MeshBindingData GenerateBindingDataAsset(Mesh sourceMesh, Mesh targetMesh, float normalPenalty, Vector3 sourceToTargetEulerRot, float boneWeightMix, Transform[] sourceBones = null, Transform[] targetBones = null)
+        {
+            BindingBoneWeights srcBW = default, tgtBW = default;
+            if (boneWeightMix > 0f && !BuildBindingBoneWeights(sourceMesh, sourceBones, targetMesh, targetBones, out srcBW, out tgtBW))
+            {
+                Debug.LogWarning($"[MeshDataTools] Bone weight mix requested but '{(sourceMesh == null ? "null" : sourceMesh.name)}' or '{(targetMesh == null ? "null" : targetMesh.name)}' has no bone weights. Binding by proximity only.");
+            }
+
+            var asset = GenerateBindingDataAsset(sourceMesh.vertices, normalPenalty > 0f ? sourceMesh.normals : null, targetMesh.vertices, normalPenalty > 0f ? targetMesh.normals : null, targetMesh.triangles, normalPenalty, sourceToTargetEulerRot, srcBW, tgtBW, boneWeightMix);
+            asset.SetOriginalMesh(sourceMesh);
             return asset;
         }
 
@@ -3076,6 +3210,91 @@ namespace Swole
                     if (score < minScore)
                     {
                         minScore = score;
+                        bestBinding.triangleIndex = t;
+                        bestBinding.vertexIndices = new int3(i0, i1, i2);
+                        bestBinding.weights = barycentric;
+                    }
+                }
+
+                results[index] = bestBinding;
+            }
+        }
+
+        /// <summary>Proximity binding (with optional normal penalty) that also prefers triangles whose interpolated bone weights resemble the source vertex's bone weights.</summary>
+        [BurstCompile(FloatMode = FloatMode.Fast, FloatPrecision = FloatPrecision.Standard, CompileSynchronously = true)]
+        public struct CalculateWeightsJobBoneAware : IJobParallelFor
+        {
+            public bool useNormals;
+            public float normalPenalty;
+            public float boneWeightMix;
+
+            [ReadOnly] public NativeArray<float3> sourceVertices;
+            [ReadOnly] public NativeArray<float3> sourceNormals;
+            [ReadOnly] public NativeArray<float3> targetVertices;
+            [ReadOnly] public NativeArray<float3> targetNormals;
+            [ReadOnly] public NativeArray<int> targetTriangles;
+
+            [ReadOnly] public NativeArray<int4> sourceBoneIds;
+            [ReadOnly] public NativeArray<float4> sourceBoneWeights;
+            [ReadOnly] public NativeArray<int4> targetBoneIds;
+            [ReadOnly] public NativeArray<float4> targetBoneWeights;
+
+            [WriteOnly] public NativeArray<CalculateBindingWeightsJob.BindingOutput> results;
+
+            /// <summary>Same bone comparison as SkinnedVertex8.ComparisonScore: base 10, plus lerp(500, 0, |weight difference|) for every bone pair shared by both vertices.</summary>
+            private static float BoneScore(int4 idsA, float4 wA, int4 idsB, float4 wB)
+            {
+                float score = 10f;
+                bool4 checkA = wA > 0f;
+                bool4 checkB = wB > 0f;
+                score += math.csum(math.select(0f, math.lerp(500f, 0f, math.abs(wA - wB.xxxx)), (idsA == idsB.xxxx) & checkA & checkB.xxxx));
+                score += math.csum(math.select(0f, math.lerp(500f, 0f, math.abs(wA - wB.yyyy)), (idsA == idsB.yyyy) & checkA & checkB.yyyy));
+                score += math.csum(math.select(0f, math.lerp(500f, 0f, math.abs(wA - wB.zzzz)), (idsA == idsB.zzzz) & checkA & checkB.zzzz));
+                score += math.csum(math.select(0f, math.lerp(500f, 0f, math.abs(wA - wB.wwww)), (idsA == idsB.wwww) & checkA & checkB.wwww));
+                return score;
+            }
+
+            public void Execute(int index)
+            {
+                float3 sourcePos = sourceVertices[index];
+                float3 sourceNrm = useNormals ? sourceNormals[index] : float3.zero;
+
+                int4 sIds = sourceBoneIds[index];
+                float4 sW = sourceBoneWeights[index];
+
+                float maxAffinity = float.MinValue;
+                var bestBinding = new CalculateBindingWeightsJob.BindingOutput();
+
+                int triangleCount = targetTriangles.Length / 3;
+                for (int t = 0; t < triangleCount; t++)
+                {
+                    int i0 = targetTriangles[t * 3 + 0];
+                    int i1 = targetTriangles[t * 3 + 1];
+                    int i2 = targetTriangles[t * 3 + 2];
+
+                    float3 closestPoint = Maths.ClosestPointOnTriangle(sourcePos, targetVertices[i0], targetVertices[i1], targetVertices[i2], out float3 barycentric);
+                    float score = math.distancesq(sourcePos, closestPoint);
+
+                    if (useNormals)
+                    {
+                        float3 triNormal = math.normalizesafe(targetNormals[i0] * barycentric.x + targetNormals[i1] * barycentric.y + targetNormals[i2] * barycentric.z);
+                        float alignment = math.dot(sourceNrm, triNormal);
+                        if (alignment < 0.0f) score += 1000.0f * normalPenalty * math.abs(alignment);
+                        else score *= math.lerp(normalPenalty, 1.0f, alignment);
+                    }
+
+                    // bone score uses the same formula as SkinnedVertex8.ComparisonScore (body mold binding): base 10, plus lerp(500, 0, |weight difference|) per shared bone. Evaluated per triangle vertex and interpolated at the closest point.
+                    float boneScore = BoneScore(sIds, sW, targetBoneIds[i0], targetBoneWeights[i0]) * barycentric.x
+                        + BoneScore(sIds, sW, targetBoneIds[i1], targetBoneWeights[i1]) * barycentric.y
+                        + BoneScore(sIds, sW, targetBoneIds[i2], targetBoneWeights[i2]) * barycentric.z;
+
+                    // higher affinity is better; matches ComparisonScore's lerp(score, score / distance, distanceBindingWeight) with distance always included, and the bone score blended in by the mix
+                    float distance = math.max(1e-6f, math.sqrt(math.max(0f, score)));
+                    float affinity = math.lerp(1f, boneScore, boneWeightMix) / distance;
+
+                    if (affinity > maxAffinity)
+                    {
+                        maxAffinity = affinity;
                         bestBinding.triangleIndex = t;
                         bestBinding.vertexIndices = new int3(i0, i1, i2);
                         bestBinding.weights = barycentric;

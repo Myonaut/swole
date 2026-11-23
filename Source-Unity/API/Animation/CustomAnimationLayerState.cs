@@ -873,6 +873,13 @@ namespace Swole.API.Unity.Animation
                             bool isFinal_ = isFinal && !hasController;
                             m_transitionTarget = csm.Progress(localHierarchy, true, skipAnimation, targetDeltaTime, ref jobHandle, useMultithreading, ref isFinal_, previousWasFinal, m_activeTransition == null || !m_activeTransition.allowMultiTransition ? false : true, true, canLoop) + 1;
                             if (activeTransition != null && !TransitionCancelled && activeTransition.GetScaledFreezeTargetTransitionTimeThresholdByTransitionTime(m_transitionTime) > 0f && transitionTarget != m_transitionTarget - 1 && m_transitionTarget > 0) m_transitionTargetFreezeTime = Layer.GetState(m_transitionTarget - 1).GetTime(); 
+                            if (activeTransition != null && activeTransition.allowMultiTransition && activeTransition.finishWithChainedTransition && !TransitionCancelled && csm.IsTransitioning && !csm.TransitionCancelled && m_transitionTimeLeft > csm.TransitionTimeLeft && m_transitionTimeLeft > 0f)
+                            {
+                                // rescale both values so the blend progress stays continuous (no pop) but completes alongside the chained transition
+                                float ratio = Mathf.Max(0f, csm.TransitionTimeLeft) / m_transitionTimeLeft;
+                                m_transitionTime *= ratio;
+                                m_transitionTimeLeft *= ratio;
+                            }
                         }
 
                     }

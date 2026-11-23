@@ -3902,6 +3902,11 @@ namespace Swole.API.Unity.Animation
         public UnityEvent OnPreUpdate;
         public UnityEvent OnPostUpdate;
 
+        /// <summary>
+        /// Invoked during UpdateStep after all transforms have been reset to their bind/default pose and before any animation is applied.
+        /// </summary>
+        public event Action PostResetPose;
+
         public virtual void FixedUpdateStep(float fixedDeltaTime)
         {
             fixedDeltaTime += skipTimeFixed;
@@ -3925,6 +3930,12 @@ namespace Swole.API.Unity.Animation
 
             if (disableMultithreading) ResetTransformStates(); else ResetTransformStatesAsJob();
             ResetPropertyStates();
+
+            if (PostResetPose != null)
+            {
+                m_jobHandle.Complete(); // Transforms must actually be in their reset pose before listeners read them
+                PostResetPose.Invoke();
+            }
 
             UpdateAnimationLayers(deltaTime);
 

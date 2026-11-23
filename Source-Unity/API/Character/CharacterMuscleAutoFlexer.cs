@@ -103,6 +103,13 @@ namespace Swole.API.Unity
             public Vector2 existingFlexLimitRange = new Vector2(0f, 1f);
             [Range(0f, 1f), Tooltip("How strongly existing flex blocks this contribution (1 = fully blocked at the end of the range).")]
             public float existingFlexLimitStrength = 1f;
+            [Tooltip("Seconds of extra smoothing lag applied to this muscle's auto flex (e.g. make the lower pec follow the upper pec). 0 = none.")]
+            public float flexLag;
+
+            [NonSerialized]
+            public float laggedFlexLeft;
+            [NonSerialized]
+            public float laggedFlexRight;
 
             public float GetExistingFlexLimit(float existingFlex)
             {
@@ -174,7 +181,28 @@ namespace Swole.API.Unity
             public bool useGradualFlexingForCharacterMesh;
             public bool useGradualFlexingForTransforms;
             public float gradualFlexingSyncSpeed = 5f;
+            [Tooltip("Seconds of extra eased lag applied before gradual flexing, making the output ease in/out smoothly instead of snapping. 0 = none.")]
+            public float gradualFlexingLag;
 
+            [NonSerialized]
+            private float lagFlexLeft, lagFlexRight, lagTransformFlexLeft, lagTransformFlexRight;
+
+            [Header("Muscle Flex Input"), Tooltip("Optional muscle group whose current flex (animation + auto flexing) drives this flexer, e.g. 'pecs_lower'. Leave empty to ignore.")]
+            public string flexInputMuscle;
+            [Tooltip("Raw muscle flex range remapped to 0-1.")]
+            public Vector2 flexInputRange = new Vector2(0f, 1f);
+            public InputMixType flexInputMixType = InputMixType.Max;
+            public float flexInputWeight = 1f;
+            [Tooltip("If true, the muscle flex input only affects transform outputs, not muscle flex.")]
+            public bool flexInputTransformsOnly = true;
+            [Tooltip("If true, the muscle flex input is mixed in after the pose gate, so the gate only affects the pose (binding) output (e.g. max(pose, muscle flex)). Mass scaling still applies to it.")]
+            public bool flexInputAfterGate;
+            [Range(0f, 1f), Tooltip("Minimum mass scaling multiplier (at zero mass). Mass scaling is remapped from [0,1] to [floor,1].")]
+            public float massScalingFloor;
+            [NonSerialized]
+            private float massScaleL = 1f, massScaleR = 1f, massScaleTL = 1f, massScaleTR = 1f;
+            [NonSerialized]
+            public int cachedFlexInputMuscleIndex = -1;
             [Header("Pose Gate"), Tooltip("Optional: output is faded out as the gate transform's axis points away from the reference direction (e.g. blend out when the upper arm is raised).")]
             public Transform gateTransformLeft;
             public Transform gateTransformRight;
@@ -187,6 +215,32 @@ namespace Swole.API.Unity
             public Vector2 gateAngleRange = new Vector2(35f, 75f);
             [Tooltip("If true the gate only affects transform outputs, not muscle flex.")]
             public bool gateTransformsOnly;
+
+            [Header("Pose Suppression"), Tooltip("Optional bone whose local rotation (relative to its parent) suppresses this flexer, e.g. the chest spine bone leaning forward.")]
+            public Transform poseSuppressTransform;
+            [Tooltip("Local bone axis that is measured (bone direction).")]
+            public Vector3 poseSuppressBoneAxis = Vector3.up;
+            [Tooltip("Local axis the bone rotates around for the measured lean (signed). Flip it if the wrong lean direction is detected.")]
+            public Vector3 poseSuppressPivotAxis = Vector3.right;
+            [Tooltip("Signed lean angle (degrees from the rest pose) where suppression starts (x) and is full (y).")]
+            public Vector2 poseSuppressAngleRange = new Vector2(5f, 30f);
+            [Range(0f, 1f), Tooltip("How much of the output is removed at full suppression.")]
+            public float poseSuppressStrength = 0.8f;
+            [Tooltip("Extra local position offset applied to the muscle transforms at full suppression, scaled by the unsuppressed transform flex (e.g. push forward instead of clipping inward).")]
+            public Vector3 poseSuppressPositionOffset;
+            [NonSerialized]
+            public Quaternion poseSuppressRestRotation = Quaternion.identity;
+            [NonSerialized]
+            private float poseSuppressPushLeft, poseSuppressPushRight;
+
+            private float EvaluatePoseSuppression()
+            {
+                if (poseSuppressTransform == null || poseSuppressAngleRange.x == poseSuppressAngleRange.y) return 0f;
+                Vector3 restAxis = poseSuppressRestRotation * poseSuppressBoneAxis;
+                Vector3 curAxis = poseSuppressTransform.localRotation * poseSuppressBoneAxis;
+                float angle = Vector3.SignedAngle(restAxis, curAxis, poseSuppressRestRotation * poseSuppressPivotAxis);
+                return Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(poseSuppressAngleRange.x, poseSuppressAngleRange.y, angle));
+            }
 
             [Header("Bust Size Blend"), Tooltip("Blend transform offsets towards the 'large bust' offsets based on the character's bust size.")]
             public bool useBustSizeBlend;
@@ -259,6 +313,30 @@ namespace Swole.API.Unity
                     transformFlexLeft *= sL;
                     transformFlexRight *= sR;
                 }
+                if (component != null && cachedFlexInputMuscleIndex >= 0 && !flexInputAfterGate)
+                {
+                    ApplyFlexInput(ref flexLeft, ref flexRight, ref transformFlexLeft, ref transformFlexRight, 1f, 1f, 1f, 1f);
+                }
+            }
+
+            private void ApplyFlexInput(ref float flexLeft, ref float flexRight, ref float transformFlexLeft, ref float transformFlexRight, float sL, float sR, float sTL, float sTR)
+            {
+                {
+                    var mf = component.GetSampledMuscleFlex(cachedFlexInputMuscleIndex);
+                    float inL = mf.x, inR = mf.y;
+                    if (flexInputRange.y != flexInputRange.x)
+                    {
+                        inL = Mathf.InverseLerp(flexInputRange.x, flexInputRange.y, inL);
+                        inR = Mathf.InverseLerp(flexInputRange.x, flexInputRange.y, inR);
+                    }
+                    transformFlexLeft = MixInput(transformFlexLeft, inL * sTL, flexInputMixType, flexInputWeight);
+                    transformFlexRight = MixInput(transformFlexRight, inR * sTR, flexInputMixType, flexInputWeight);
+                    if (!flexInputTransformsOnly)
+                    {
+                        flexLeft = MixInput(flexLeft, inL * sL, flexInputMixType, flexInputWeight);
+                        flexRight = MixInput(flexRight, inR * sR, flexInputMixType, flexInputWeight);
+                    }
+                }
             }
 
             public AutoFlexer MemberwiseCloneFlexer() => (AutoFlexer)MemberwiseClone();
@@ -289,6 +367,7 @@ namespace Swole.API.Unity
             {
                 float transformFlexLeft = flexLeft;
                 float transformFlexRight = flexRight;
+                massScaleL = massScaleR = massScaleTL = massScaleTR = 1f;
                 ApplyExternalModifiers(ref flexLeft, ref flexRight, ref transformFlexLeft, ref transformFlexRight);
                 if (muscles != null && muscles.Length > 0 && characterMesh != null && characterMesh.IsInitialized)
                 {
@@ -352,6 +431,12 @@ namespace Swole.API.Unity
                             flexScaleRightTransforms = flexScaleRightTransforms / maxScalingWeightTransforms;
                         }
 
+                        flexScaleLeft = Mathf.Lerp(massScalingFloor, 1f, math.saturate(flexScaleLeft));
+                        flexScaleRight = Mathf.Lerp(massScalingFloor, 1f, math.saturate(flexScaleRight));
+                        flexScaleLeftTransforms = Mathf.Lerp(massScalingFloor, 1f, math.saturate(flexScaleLeftTransforms));
+                        flexScaleRightTransforms = Mathf.Lerp(massScalingFloor, 1f, math.saturate(flexScaleRightTransforms));
+                        massScaleL = flexScaleLeft; massScaleR = flexScaleRight; massScaleTL = flexScaleLeftTransforms; massScaleTR = flexScaleRightTransforms;
+
                         flexLeft = flexLeft * math.saturate(flexScaleLeft);
                         flexRight = flexRight * math.saturate(flexScaleRight);
 
@@ -393,6 +478,10 @@ namespace Swole.API.Unity
                             flexScaleRight = flexScaleRight / maxScalingWeight;
                         }
 
+                        flexScaleLeft = Mathf.Lerp(massScalingFloor, 1f, math.saturate(flexScaleLeft));
+                        flexScaleRight = Mathf.Lerp(massScalingFloor, 1f, math.saturate(flexScaleRight));
+                        massScaleL = massScaleTL = flexScaleLeft; massScaleR = massScaleTR = flexScaleRight;
+
                         transformFlexLeft = flexLeft = flexLeft * math.saturate(flexScaleLeft);
                         transformFlexRight = flexRight = flexRight * math.saturate(flexScaleRight);
                     }
@@ -411,9 +500,30 @@ namespace Swole.API.Unity
                     }
                 }
 
+                if (component != null && cachedFlexInputMuscleIndex >= 0 && flexInputAfterGate)
+                {
+                    ApplyFlexInput(ref flexLeft, ref flexRight, ref transformFlexLeft, ref transformFlexRight, massScaleL, massScaleR, massScaleTL, massScaleTR);
+                }
+
                 if (useBustSizeBlend && characterMesh != null && characterMesh.IsInitialized)
                 {
                     bustBlend = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(bustSizeRange.x, bustSizeRange.y, characterMesh.BustSize));
+                }
+
+                {
+                    float suppress = EvaluatePoseSuppression();
+                    float pushL = suppress * Mathf.Max(0f, transformFlexLeft);
+                    float pushR = suppress * Mathf.Max(0f, transformFlexRight);
+                    poseSuppressPushLeft = SmoothTowards(poseSuppressPushLeft, pushL, deltaTime, gradualFlexingSyncSpeed);
+                    poseSuppressPushRight = SmoothTowards(poseSuppressPushRight, pushR, deltaTime, gradualFlexingSyncSpeed);
+                    if (suppress > 0f)
+                    {
+                        float s = 1f - suppress * poseSuppressStrength;
+                        flexLeft *= s;
+                        flexRight *= s;
+                        transformFlexLeft *= s;
+                        transformFlexRight *= s;
+                    }
                 }
 
                 if (clampFlexOutput)
@@ -429,6 +539,19 @@ namespace Swole.API.Unity
 
                 flexOutputLeft = flexLeft;
                 flexOutputRight = flexRight;
+
+                if (gradualFlexingLag > 0f)
+                {
+                    float k = 1f - Mathf.Exp(-deltaTime / gradualFlexingLag);
+                    lagFlexLeft = Mathf.Lerp(lagFlexLeft, flexLeft, k);
+                    lagFlexRight = Mathf.Lerp(lagFlexRight, flexRight, k);
+                    lagTransformFlexLeft = Mathf.Lerp(lagTransformFlexLeft, transformFlexLeft, k);
+                    lagTransformFlexRight = Mathf.Lerp(lagTransformFlexRight, transformFlexRight, k);
+                    flexLeft = lagFlexLeft;
+                    flexRight = lagFlexRight;
+                    transformFlexLeft = lagTransformFlexLeft;
+                    transformFlexRight = lagTransformFlexRight;
+                }
 
                 gradualFlexOutputLeft = SmoothTowards(gradualFlexOutputLeft, flexLeft, deltaTime, gradualFlexingSyncSpeed);
                 gradualFlexOutputRight = SmoothTowards(gradualFlexOutputRight, flexRight, deltaTime, gradualFlexingSyncSpeed);
@@ -483,6 +606,7 @@ namespace Swole.API.Unity
                 {
                     muscleTransformLeftStartState = new TransformState(muscleTransformLeft, false); 
                 }
+                if (poseSuppressTransform != null) poseSuppressRestRotation = poseSuppressTransform.localRotation;
                 if (muscleTransformRight != null)
                 {
                     muscleTransformRightStartState = new TransformState(muscleTransformRight, false);
@@ -515,7 +639,7 @@ namespace Swole.API.Unity
 
                     muscleTransformLeft.GetLocalPositionAndRotation(out var localPos, out var localRot);
                     var localScale = muscleTransformLeft.localScale;
-                    localPos = localPos + posOffsetL * flexValues.x;
+                    localPos = localPos + posOffsetL * flexValues.x + poseSuppressPositionOffset * poseSuppressPushLeft;
                     localRot = Quaternion.Euler(rotEulerL * flexValues.x) * localRot;
                     localScale = localScale + scaleOffset * flexValues.x;
                     muscleTransformLeft.SetLocalPositionAndRotation(localPos, localRot);
@@ -529,7 +653,7 @@ namespace Swole.API.Unity
 
                     muscleTransformRight.GetLocalPositionAndRotation(out var localPos, out var localRot);
                     var localScale = muscleTransformRight.localScale;
-                    localPos = localPos + posOffsetR * flexValues.y;
+                    localPos = localPos + posOffsetR * flexValues.y + Vector3.Scale(poseSuppressPositionOffset, rightMuscleTargetLocalPositionOffsetMultiplier) * poseSuppressPushRight;
                     localRot = Quaternion.Euler(rotEulerR * flexValues.y) * localRot;
                     localScale = localScale + scaleOffset * flexValues.y;
                     muscleTransformRight.SetLocalPositionAndRotation(localPos, localRot);
@@ -659,6 +783,7 @@ namespace Swole.API.Unity
                             limitByExistingFlex = sm.limitByExistingFlex,
                             existingFlexLimitRange = sm.existingFlexLimitRange,
                             existingFlexLimitStrength = sm.existingFlexLimitStrength,
+                            flexLag = sm.flexLag,
                             cachedMuscleIndex = -1
                         };
                     }
@@ -669,6 +794,7 @@ namespace Swole.API.Unity
                 dst.gateTransformLeft = Remap(src.gateTransformLeft);
                 dst.gateTransformRight = Remap(src.gateTransformRight);
                 dst.gateReferenceSpace = Remap(src.gateReferenceSpace);
+                dst.poseSuppressTransform = Remap(src.poseSuppressTransform);
                 dst.owner = dstRoot;
                 dst.component = this;
                 dst.antagonist = null;
@@ -757,6 +883,23 @@ namespace Swole.API.Unity
                 if (autoFlexersWithTransforms.Count > 0) this.autoFlexersWithTransforms = autoFlexersWithTransforms.ToArray();
             }
         }
+        [NonSerialized]
+        private readonly Dictionary<int, float2> sampledMuscleFlex = new Dictionary<int, float2>();
+
+        /// <summary>Flex of a muscle group (left, right): max of its current flex (e.g. from animation) and its final flex from the last auto flex update.</summary>
+        public float2 GetSampledMuscleFlex(int muscleIndex)
+        {
+            var characterMesh = CharacterMesh;
+            float2 current = 0f;
+            if (characterMesh != null && characterMesh.IsInitialized && muscleIndex >= 0)
+            {
+                var data = characterMesh.GetMuscleDataUnsafe(muscleIndex);
+                current = new float2(data.valuesLeft.flex, data.valuesRight.flex);
+            }
+            if (sampledMuscleFlex.TryGetValue(muscleIndex, out var last)) current = math.max(current, last);
+            return current;
+        }
+
         protected void Start()
         {
             var characterMesh = CharacterMesh;
@@ -767,6 +910,8 @@ namespace Swole.API.Unity
                     foreach(var autoFlexer in autoFlexers)
                     {
                         if (autoFlexer == null) continue;
+
+                        autoFlexer.cachedFlexInputMuscleIndex = string.IsNullOrEmpty(autoFlexer.flexInputMuscle) ? -1 : characterMesh.IndexOfMuscleGroup(autoFlexer.flexInputMuscle);
 
                         if (autoFlexer.muscles != null)
                         {
@@ -817,7 +962,8 @@ namespace Swole.API.Unity
             isFirst = false;
             return nextFlexValue;
         }
-        public void UpdateFlexing()
+        public void UpdateFlexing() => UpdateFlexing(Time.deltaTime);
+        public void UpdateFlexing(float deltaTime)
         {
             var characterMesh = CharacterMesh;
 
@@ -846,12 +992,20 @@ namespace Swole.API.Unity
                         
                         float2 flexValues = math.remap(0f, 1f, localMuscle.flexRemap.x, localMuscle.flexRemap.y, flexer.useGradualFlexingForCharacterMesh ? new float2(flexer.gradualFlexOutputLeft, flexer.gradualFlexOutputRight) : new float2(flexer.flexOutputLeft, flexer.flexOutputRight)) * localMuscle.flexScale;
                         if (localMuscle.limitByExistingFlex) flexValues *= new float2(localMuscle.GetExistingFlexLimit(existingFlexL), localMuscle.GetExistingFlexLimit(existingFlexR));
+                        if (localMuscle.flexLag > 0f)
+                        {
+                            float k = 1f - Mathf.Exp(-deltaTime / localMuscle.flexLag);
+                            localMuscle.laggedFlexLeft = Mathf.Lerp(localMuscle.laggedFlexLeft, flexValues.x, k);
+                            localMuscle.laggedFlexRight = Mathf.Lerp(localMuscle.laggedFlexRight, flexValues.y, k);
+                            flexValues = new float2(localMuscle.laggedFlexLeft, localMuscle.laggedFlexRight);
+                        }
 
                         muscleData.valuesLeft.flex = MixFlex(muscleData.valuesLeft.flex, flexValues.x * autoFlexingMix * flexer.autoFlexMixLeft, localMuscle.flexMixType, ref isFirstL); 
                         muscleData.valuesRight.flex = MixFlex(muscleData.valuesRight.flex, flexValues.y * autoFlexingMix * flexer.autoFlexMixRight, localMuscle.flexMixType, ref isFirstR);
                     }
 
                     characterMesh.SetMuscleDataUnsafe(entry.Key, muscleData);
+                    sampledMuscleFlex[entry.Key] = new float2(muscleData.valuesLeft.flex, muscleData.valuesRight.flex);
                 }
             }
             if (autoFlexersWithTransforms != null)
@@ -1264,7 +1418,7 @@ namespace Swole.API.Unity
                     autoFlexer.UpdateFlexOutputs(deltaTime, flexer.CharacterMesh, autoFlexer.jobIndexLeft >= 0 ? autoFlexBindingsPreIk[autoFlexer.jobIndexLeft].output : 0f, autoFlexer.jobIndexRight >= 0 ? autoFlexBindingsPreIk[autoFlexer.jobIndexRight].output : 0f);
                 }
 
-                flexer.UpdateFlexing();
+                flexer.UpdateFlexing(deltaTime);
             }
         }
         private void TransferBindingOutputsAndUpdateFlexing(float deltaTime)
@@ -1282,7 +1436,7 @@ namespace Swole.API.Unity
                     autoFlexer.UpdateFlexOutputs(deltaTime, flexer.CharacterMesh, autoFlexer.jobIndexLeft >= 0 ? autoFlexBindings[autoFlexer.jobIndexLeft].output : 0f, autoFlexer.jobIndexRight >= 0 ? autoFlexBindings[autoFlexer.jobIndexRight].output : 0f);
                 }
 
-                flexer.UpdateFlexing();
+                flexer.UpdateFlexing(deltaTime);
             }
         }
 
