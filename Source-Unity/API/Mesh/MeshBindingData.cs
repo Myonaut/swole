@@ -164,6 +164,190 @@ namespace Swole
 
         public Vector3 eulerOffset;
 
+        [Serializable]
+        public class ProxyLOD
+        {
+#if !UNITY_EDITOR
+            [NonSerialized]
+#endif
+            public Mesh originalMesh;
+            /// <summary>Rotated copy of originalMesh with the closest LOD0 vertex index written into the vertex index UV channel.</summary>
+            public Mesh generatedMesh;
+            public float screenRelativeTransitionHeight = 0.1f;
+            [Tooltip("If true, this LOD's material slots are built from materialIndices instead of copying the main renderer's materials directly.")]
+            public bool remapMaterials;
+            [Tooltip("Indices into the main renderer's material slots, in the order they should be assigned to this LOD's submeshes. Omitted indices are ignored for this LOD.")]
+            public int[] materialIndices;
+        }
+
+        [Header("LODs"), Tooltip("Lower detail versions of the source mesh. They read the same binding buffers as LOD0 using the LOD0 vertex index stored in the vertex index UV channel.")]
+        public ProxyLOD[] lods;
+        public float lod0ScreenRelativeTransitionHeight = 0.5f;
+        [Tooltip("UV channel the LOD0 vertex index is written to. Must match the channel the proxy shader reads the vertex index from.")]
+        public UVChannelURP vertexIndexUVChannel = UVChannelURP.UV3;
+        public RGBAChannel vertexIndexUVChannelElement = RGBAChannel.R;
+        public bool useUVsToFindClosestVertex = true;
+        public UVChannelURP nearestVertexUVChannel = UVChannelURP.UV0;
+
+        public int LodCount => lods == null ? 0 : lods.Length;
+        public ProxyLOD GetLOD(int index) => lods == null || index < 0 || index >= lods.Length ? null : lods[index];
+
+        private static void WriteIndexElement(Vector4[] uvs, int[] indices, RGBAChannel element)
+        {
+            for (int i = 0; i < uvs.Length; i++)
+            {
+                var c = uvs[i];
+                int ind = indices == null ? i : indices[i];
+                switch (element)
+                {
+                    case RGBAChannel.R: c.x = ind; break;
+                    case RGBAChannel.G: c.y = ind; break;
+                    case RGBAChannel.B: c.z = ind; break;
+                    case RGBAChannel.A: c.w = ind; break;
+                }
+                uvs[i] = c;
+            }
+        }
+
+        [Tooltip("When matching LOD vertices by position, prefer the LOD0 vertex with the most similar normal (then UV) among those at (nearly) the closest distance. Disambiguates seam/hard-edge duplicates.")]
+        public bool useNormalsToFindClosestVertex = true;
+        [Tooltip("Extra distance beyond the closest match within which LOD0 vertices are still considered candidates for normal matching.")]
+        public float closestVertexPositionTolerance = 0.0005f;
+
+        /// <summary>For each source vertex, finds the closest target vertex; ties within the tolerance are resolved by the most similar normal, then UV, then distance, then index.</summary>
+        public static void FindClosestVerticesWithNormals(Vector3[] sourceVertices, Vector3[] sourceNormals, Vector3[] targetVertices, Vector3[] targetNormals, int[] output, float tolerance, Vector2[] sourceUVs = null, Vector2[] targetUVs = null)
+        {
+            bool hasNormals = sourceNormals != null && sourceNormals.Length == sourceVertices.Length && targetNormals != null && targetNormals.Length == targetVertices.Length;
+            bool hasUVs = sourceUVs != null && sourceUVs.Length == sourceVertices.Length && targetUVs != null && targetUVs.Length == targetVertices.Length;
+            for (int i = 0; i < sourceVertices.Length; i++)
+            {
+                var p = sourceVertices[i];
+                float minSq = float.MaxValue;
+                int best = 0;
+                for (int j = 0; j < targetVertices.Length; j++)
+                {
+                    float d = (targetVertices[j] - p).sqrMagnitude;
+                    if (d < minSq) { minSq = d; best = j; }
+                }
+
+                if (hasNormals)
+                {
+                    float maxDist = Mathf.Sqrt(minSq) + tolerance;
+                    float maxSq = maxDist * maxDist;
+                    var n = sourceNormals[i];
+                    float bestDot = Vector3.Dot(n, targetNormals[best]);
+                    float bestSq = minSq;
+                    float bestUV = hasUVs ? (targetUVs[best] - sourceUVs[i]).sqrMagnitude : 0f;
+                    for (int j = 0; j < targetVertices.Length; j++)
+                    {
+                        float d = (targetVertices[j] - p).sqrMagnitude;
+                        if (d > maxSq) continue;
+                        float dot = Vector3.Dot(n, targetNormals[j]);
+                        float uv = hasUVs ? (targetUVs[j] - sourceUVs[i]).sqrMagnitude : 0f;
+                        bool better;
+                        if (dot > bestDot + 0.0001f) better = true;
+                        else if (dot < bestDot - 0.0001f) better = false;
+                        else if (uv < bestUV - 1e-8f) better = true;
+                        else if (uv > bestUV + 1e-8f) better = false;
+                        else if (d < bestSq - 1e-12f) better = true;
+                        else if (d > bestSq + 1e-12f) better = false;
+                        else better = Mathf.Abs(j - i) < Mathf.Abs(best - i); // exact duplicates: prefer the matching index so identical meshes map 1:1
+                        if (better)
+                        {
+                            bestDot = dot;
+                            bestSq = d;
+                            bestUV = uv;
+                            best = j;
+                        }
+                    }
+                }
+
+                output[i] = best;
+            }
+        }
+
+#if UNITY_EDITOR
+        /// <summary>Generates (and saves next to this asset)
+        public void GenerateLODMeshes()
+        {
+            if (lods == null || mesh == null) return;
+
+            string assetPath = UnityEditor.AssetDatabase.GetAssetPath(this);
+            string assetDir = string.IsNullOrEmpty(assetPath) ? Path.GetDirectoryName(UnityEditor.AssetDatabase.GetAssetPath(mesh)) : Path.GetDirectoryName(assetPath);
+            var rotOffset = Quaternion.Euler(eulerOffset);
+
+            for (int l = 0; l < lods.Length; l++)
+            {
+                var lod = lods[l];
+                if (lod == null || lod.originalMesh == null) continue;
+
+                int[] nearest = new int[lod.originalMesh.vertexCount];
+                if (useUVsToFindClosestVertex)
+                {
+                    MeshDataTools.FindClosestVerticesUV(lod.originalMesh.GetUVsByChannelAsList((int)nearestVertexUVChannel), mesh.GetUVsByChannelAsList((int)nearestVertexUVChannel), nearest);
+                }
+                else if (useNormalsToFindClosestVertex)
+                {
+                    FindClosestVerticesWithNormals(lod.originalMesh.vertices, lod.originalMesh.normals, mesh.vertices, mesh.normals, nearest, closestVertexPositionTolerance, lod.originalMesh.uv, mesh.uv);
+                }
+                else
+                {
+                    MeshDataTools.FindClosestVertices(lod.originalMesh.vertices, mesh.vertices, nearest);
+                }
+
+                var newMesh = Instantiate(lod.originalMesh);
+                newMesh.name = lod.originalMesh.name + "_ProxyLOD" + (l + 1);
+
+                var vertices = newMesh.vertices;
+                var normals = newMesh.normals;
+                var tangents = newMesh.tangents;
+                bool hasNormals = normals != null && normals.Length == vertices.Length;
+                bool hasTangents = tangents != null && tangents.Length == vertices.Length;
+                if (eulerOffset != Vector3.zero)
+                {
+                    for (int i = 0; i < vertices.Length; i++)
+                    {
+                        vertices[i] = rotOffset * vertices[i];
+                        if (hasNormals) normals[i] = Vector3.Normalize(rotOffset * normals[i]);
+                        if (hasTangents)
+                        {
+                            var t = tangents[i];
+                            var t3 = Vector3.Normalize(rotOffset * new Vector3(t.x, t.y, t.z));
+                            tangents[i] = new Vector4(t3.x, t3.y, t3.z, t.w);
+                        }
+                    }
+                    newMesh.vertices = vertices;
+                    if (hasNormals) newMesh.normals = normals;
+                    if (hasTangents) newMesh.tangents = tangents;
+                    newMesh.RecalculateBounds();
+                }
+
+                var indexUVs = newMesh.GetUVsByChannelV4(vertexIndexUVChannel);
+                if (indexUVs == null || indexUVs.Length != vertices.Length) indexUVs = new Vector4[vertices.Length];
+                WriteIndexElement(indexUVs, nearest, vertexIndexUVChannelElement);
+                newMesh.SetUVs((int)vertexIndexUVChannel, indexUVs);
+                newMesh.UploadMeshData(false);
+
+                string meshPath = Path.Combine(assetDir, newMesh.name + ".asset");
+                var existing = UnityEditor.AssetDatabase.LoadAssetAtPath<Mesh>(meshPath);
+                if (existing != null)
+                {
+                    newMesh.CopyMeshInto(existing);
+                    DestroyImmediate(newMesh);
+                    lod.generatedMesh = existing;
+                }
+                else
+                {
+                    UnityEditor.AssetDatabase.CreateAsset(newMesh, meshPath);
+                    lod.generatedMesh = newMesh;
+                }
+            }
+
+            UnityEditor.EditorUtility.SetDirty(this);
+            UnityEditor.AssetDatabase.SaveAssets();
+        }
+#endif
+
         public bool useCustomSkinning;
 
         [Header("Tucking"), Tooltip("Minimum vertex position (bind space) baked by the generator. Used to skip tucks between meshes that aren't close together.")]
@@ -286,6 +470,26 @@ namespace Swole
 #if UNITY_EDITOR
             [SerializeField]
 #endif
+            public string bindShapeName = "bind";
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
+            public float bindShapeWeight = 100f;
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
+            public MeshDataTools.BindingWeldMode weldMode = MeshDataTools.BindingWeldMode.Position;
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
+            public float weldThreshold = MeshDataTools.DefaultBindingWeldThreshold;
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
+            public UVChannelURP weldUVChannel = UVChannelURP.UV0;
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
             public Mesh tuckReferenceBodyMesh;
 #if UNITY_EDITOR
             [SerializeField]
@@ -302,7 +506,23 @@ namespace Swole
 #endif
         protected GenerationSettings generationSettings;
         public GenerationSettings GetGenerationSettings() => generationSettings;
-        public void SetGenerationSettings(GenerationSettings settings) => generationSettings = settings;
+        public void SetGenerationSettings(GenerationSettings settings)
+        {
+            generationSettings = settings;
+            lastGenerationDate = System.DateTime.UtcNow.ToString("o", System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+#if UNITY_EDITOR
+        [SerializeField]
+#endif
+        protected string lastGenerationDate;
+        /// <summary>Returns the local time this binding was last generated, or null if it was never recorded or is invalid.</summary>
+        public System.DateTime? GetLastGenerationDate()
+        {
+            if (string.IsNullOrEmpty(lastGenerationDate)) return null;
+            if (System.DateTime.TryParse(lastGenerationDate, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var date)) return date.ToLocalTime();
+            return null;
+        }
 
         [System.Serializable, StructLayout(LayoutKind.Sequential)]
         public struct VertexBinding

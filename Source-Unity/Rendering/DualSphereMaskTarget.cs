@@ -4,7 +4,7 @@ using UnityEngine;
 
 namespace Swole.Rendering
 {
-    public class DualSphereMaskTarget : MonoBehaviour
+    public class DualSphereMaskTarget : MonoBehaviour, ITaggable
     {
         [Tooltip("Unique identifier for this mesh/hairstyle (e.g., 'Hair_TwinBuns'). Checked first by hat presets.")]
         public string maskingId;
@@ -208,6 +208,8 @@ namespace Swole.Rendering
             NotifyControllers(root);
         }
 
+        public void SaveRoot(Transform root) => savedRoot = root;
+
         public void NotifyControllersUnderSavedRoot()
         {
             NotifyControllers(savedRoot);
@@ -218,35 +220,14 @@ namespace Swole.Rendering
             if (acceptedMaskerIds == null || acceptedMaskerIds.Count == 0)
                 return true;
 
-            if (string.IsNullOrWhiteSpace(maskerId))
-                return false;
-
-            string trimmed = maskerId.Trim();
-            for (int i = 0; i < acceptedMaskerIds.Count; i++)
-            {
-                if (string.Equals(acceptedMaskerIds[i]?.Trim(), trimmed, StringComparison.OrdinalIgnoreCase))
-                    return true;
-            }
-            return false;
+            return Tags.Contains(acceptedMaskerIds, maskerId);
         }
 
-        public bool HasId(string id)
-        {
-            return !string.IsNullOrWhiteSpace(maskingId) &&
-                   string.Equals(maskingId.Trim(), id?.Trim(), StringComparison.OrdinalIgnoreCase);
-        }
+        public bool HasId(string id) => Tags.Equals(maskingId, id);
 
-        public bool HasTag(string tag)
-        {
-            if (string.IsNullOrWhiteSpace(tag) || tags == null) return false;
-            string trimmed = tag.Trim();
-            for (int i = 0; i < tags.Count; i++)
-            {
-                if (string.Equals(tags[i]?.Trim(), trimmed, StringComparison.OrdinalIgnoreCase))
-                    return true;
-            }
-            return false;
-        }
+        public int TagCount => tags == null ? 0 : tags.Count;
+        public string GetTag(int index) => tags == null || index < 0 || index >= tags.Count ? string.Empty : tags[index];
+        public bool HasTag(string tag) => Tags.Contains(tags, tag);
 
         public void ApplyPreset(DualSphereMaskTargetPreset preset, bool clearExistingMaskerIds = false, bool clearExistingTags = false)
         {

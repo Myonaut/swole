@@ -3083,6 +3083,42 @@ namespace Swole
 
         /// <summary>Generates a binding asset, optionally scoring candidate triangles by bone weight similarity (bones matched by name when both bone arrays are provided, otherwise by index).</summary>
         public static MeshBindingData GenerateBindingDataAsset(Mesh sourceMesh, Mesh targetMesh, float normalPenalty, Vector3 sourceToTargetEulerRot, float boneWeightMix, Transform[] sourceBones = null, Transform[] targetBones = null)
+            => GenerateBindingDataAsset(sourceMesh, targetMesh, normalPenalty, sourceToTargetEulerRot, boneWeightMix, sourceBones, targetBones, null, 1f, BindingWeldMode.None, DefaultBindingWeldThreshold, UVChannelURP.UV0);
+
+        public enum BindingWeldMode
+        {
+            None, Position, UV
+        }
+
+        public const float DefaultBindingWeldThreshold = 0.00001f;
+
+        /// <summary>Returns groups of source vertices that should be treated as the same vertex (same binding/shape deltas), or null if welding is disabled.</summary>
+        public static WeldedVertex[] GetBindingWeldGroups(Mesh mesh, BindingWeldMode weldMode, float weldThreshold, UVChannelURP uvChannel)
+        {
+            if (mesh == null || weldMode == BindingWeldMode.None) return null;
+            if (weldThreshold <= 0f) weldThreshold = DefaultBindingWeldThreshold;
+
+            if (weldMode == BindingWeldMode.UV)
+            {
+                var uvs = mesh.GetUVsByChannelAsList(uvChannel);
+                if (uvs == null || uvs.Count != mesh.vertexCount)
+                {
+                    Debug.LogWarning($"[MeshDataTools] '{mesh.name}' has no {uvChannel} data for UV welding. Welding by position instead.");
+                    return WeldVertices(mesh.vertices, weldThreshold);
+                }
+                var uvPositions = new Vector3[uvs.Count];
+                for (int a = 0; a < uvs.Count; a++) uvPositions[a] = uvs[a];
+                return WeldVertices(uvPositions, weldThreshold);
+            }
+
+            return WeldVertices(mesh.vertices, weldThreshold);
+        }
+
+        /// <summary>
+        /// Generates a binding asset. If <paramref name="bindShapeName"/> exists on the source mesh, it is applied at <paramref name="bindShapeWeight"/> to get the vertex positions used to pick binding targets (local offsets still use the original positions).
+        /// Welded vertices all share the binding of the first vertex in their group, so they receive identical deltas from the target.
+        /// </summary>
+        public static MeshBindingData GenerateBindingDataAsset(Mesh sourceMesh, Mesh targetMesh, float normalPenalty, Vector3 sourceToTargetEulerRot, float boneWeightMix, Transform[] sourceBones, Transform[] targetBones, string bindShapeName, float bindShapeWeight, BindingWeldMode weldMode, float weldThreshold, UVChannelURP weldUVChannel)
         {
             BindingBoneWeights srcBW = default, tgtBW = default;
             if (boneWeightMix > 0f && !BuildBindingBoneWeights(sourceMesh, sourceBones, targetMesh, targetBones, out srcBW, out tgtBW))
@@ -3090,8 +3126,41 @@ namespace Swole
                 Debug.LogWarning($"[MeshDataTools] Bone weight mix requested but '{(sourceMesh == null ? "null" : sourceMesh.name)}' or '{(targetMesh == null ? "null" : targetMesh.name)}' has no bone weights. Binding by proximity only.");
             }
 
-            var asset = GenerateBindingDataAsset(sourceMesh.vertices, normalPenalty > 0f ? sourceMesh.normals : null, targetMesh.vertices, normalPenalty > 0f ? targetMesh.normals : null, targetMesh.triangles, normalPenalty, sourceToTargetEulerRot, srcBW, tgtBW, boneWeightMix);
+            var originalVertices = sourceMesh.vertices;
+            var bindVertices = originalVertices;
+            bool usedBindShape = false;
+            if (!string.IsNullOrWhiteSpace(bindShapeName))
+            {
+                if (sourceMesh.GetBlendShapeIndex(bindShapeName) >= 0)
+                {
+                    var shape = new BlendShape(sourceMesh, bindShapeName);
+                    bindVertices = shape.GetTransformedVertices(originalVertices, bindShapeWeight, true);
+                    usedBindShape = true;
+                }
+                else
+                {
+                    Debug.Log($"[MeshDataTools] Bind shape '{bindShapeName}' not found on '{sourceMesh.name}'. Using base vertex positions.");
+                }
+            }
+
+            var asset = GenerateBindingDataAsset(bindVertices, normalPenalty > 0f ? sourceMesh.normals : null, targetMesh.vertices, normalPenalty > 0f ? targetMesh.normals : null, targetMesh.triangles, normalPenalty, sourceToTargetEulerRot, srcBW, tgtBW, boneWeightMix);
             asset.SetOriginalMesh(sourceMesh);
+
+            var weld = GetBindingWeldGroups(sourceMesh, weldMode, weldThreshold, weldUVChannel);
+            if ((usedBindShape || weld != null) && asset.bindings != null && asset.bindings.Length == originalVertices.Length)
+            {
+                var targetVertices = targetMesh.vertices;
+                var rot = Quaternion.Euler(sourceToTargetEulerRot);
+                for (int i = 0; i < asset.bindings.Length; i++)
+                {
+                    var binding = weld != null ? asset.bindings[weld[i].firstIndex] : asset.bindings[i];
+                    Vector3 closestPoint = targetVertices[(int)binding.vertexIndices.x] * binding.weights.x + targetVertices[(int)binding.vertexIndices.y] * binding.weights.y + targetVertices[(int)binding.vertexIndices.z] * binding.weights.z;
+                    Vector3 offset = rot * originalVertices[i] - closestPoint;
+                    binding.localOffset = new Vector4(offset.x, offset.y, offset.z, 0f);
+                    asset.bindings[i] = binding;
+                }
+            }
+
             return asset;
         }
 

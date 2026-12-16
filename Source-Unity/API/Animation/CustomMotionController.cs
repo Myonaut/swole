@@ -5000,19 +5000,19 @@ namespace Swole.API.Unity.Animation
                             switch (id.type)
                             {
                                 case MotionControllerType.AnimationReference:
-                                    Debug.Log($"Updated MC [{i}] AnimationReference {animationReferences[id.index].name} local index {id.index} -> {id.index + animRefIndexOffset}");
+                                    //Debug.Log($"Updated MC [{i}] AnimationReference
                                     id.index = id.index + animRefIndexOffset;
                                     break;
                                 case MotionControllerType.MotionComposite:
-                                    Debug.Log($"Updated MC [{i}] MotionComposite {motionComposites[id.index].name} local index {id.index} -> {id.index + motionCompIndexOffset}");
+                                    //Debug.Log($"Updated MC [{i}] MotionComposite
                                     id.index = id.index + motionCompIndexOffset;
                                     break;
                                 case MotionControllerType.BlendTree1D:
-                                    Debug.Log($"Updated MC [{i}] BlendTree1D {blendTree1Ds[id.index].name} local index {id.index} -> {id.index + blendTree1dIndexOffset}");
+                                    //Debug.Log($"Updated MC [{i}] BlendTree1D
                                     id.index = id.index + blendTree1dIndexOffset;
                                     break;
                                 case MotionControllerType.BlendTree2D:
-                                    Debug.Log($"Updated MC [{i}] BlendTree2D {blendTree2Ds[id.index].name} local index {id.index} -> {id.index + blendTree2dIndexOffset}");  
+                                    //Debug.Log($"Updated MC [{i}] BlendTree2D
                                     id.index = id.index + blendTree2dIndexOffset;
                                     break;
                             }

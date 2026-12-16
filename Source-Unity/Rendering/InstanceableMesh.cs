@@ -408,8 +408,9 @@ namespace Swole
             var list = syncs[index];
             if (list != null && list.Count > 0)
             {
-                foreach (var sync in list)
+                for (int si = 0; si < list.Count; si++)
                 {
+                    var sync = list[si];
                     var mesh = syncedSkinnedMeshes[sync.listenerIndex];
                     if (mesh != null) mesh.SetBlendShapeWeight(sync.listenerShapeIndex, weight);
                 }
@@ -427,8 +428,9 @@ namespace Swole
                 var list = syncs[indexY];
                 if (list != null && list.Count > 0)
                 {
-                    foreach (var sync in list)
+                    for (int si = 0; si < list.Count; si++)
                     {
+                        var sync = list[si];
                         var mesh = syncedSkinnedMeshes[sync.listenerIndex];
                         if (mesh != null)
                         {
@@ -491,8 +493,9 @@ namespace Swole
                     var list = syncs[indexY + a];
                     if (list != null && list.Count > 0)
                     {
-                        foreach (var sync in list)
+                        for (int si = 0; si < list.Count; si++)
                         {
+                            var sync = list[si];
                             var mesh = syncedSkinnedMeshes[sync.listenerIndex];
                             if (mesh != null)
                             {
@@ -506,8 +509,9 @@ namespace Swole
                         list = syncs[indexY + b];
                         if (list != null && list.Count > 0)
                         {
-                            foreach (var sync in list)
+                            for (int si = 0; si < list.Count; si++)
                             {
+                                var sync = list[si];
                                 var mesh = syncedSkinnedMeshes[sync.listenerIndex];
                                 if (mesh != null)
                                 {
@@ -532,8 +536,9 @@ namespace Swole
                 var list = syncs[indexY];
                 if (list != null && list.Count > 0)
                 {
-                    foreach (var sync in list)
+                    for (int si = 0; si < list.Count; si++)
                     {
+                        var sync = list[si];
                         var mesh = syncedSkinnedMeshes[sync.listenerIndex];
                         if (mesh != null)
                         {
@@ -634,8 +639,9 @@ namespace Swole
                     var list = syncs[indexY + a];
                     if (list != null && list.Count > 0)
                     {
-                        foreach (var sync in list)
+                        for (int si = 0; si < list.Count; si++)
                         {
+                            var sync = list[si];
                             var mesh = syncedSkinnedMeshes[sync.listenerIndex];
                             if (mesh != null)
                             {
@@ -650,8 +656,9 @@ namespace Swole
                         list = syncs[indexY + b];
                         if (list != null && list.Count > 0)
                         {
-                            foreach (var sync in list)
+                            for (int si = 0; si < list.Count; si++)
                             {
+                                var sync = list[si];
                                 var mesh = syncedSkinnedMeshes[sync.listenerIndex];
                                 if (mesh != null)
                                 {

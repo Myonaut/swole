@@ -185,6 +185,94 @@ namespace Swole
         }
 
 #if UNITY_EDITOR
+        /// <summary>
+        /// Overwrites an existing mesh asset with the contents of another mesh. EditorUtility.CopySerialized alone does NOT reliably rebuild the vertex layout
+        /// or refresh the GPU buffers of an already loaded mesh (renderers keep drawing stale data), so every buffer is explicitly reassigned and uploaded.
+        /// </summary>
+        public static void CopyMeshInto(this Mesh source, Mesh destination, bool markNoLongerReadable = false)
+        {
+            if (source == null || destination == null || ReferenceEquals(source, destination)) return;
+
+            string name = destination.name;
+            EditorUtility.CopySerialized(source, destination);
+            destination.name = name;
+
+            if (!source.isReadable)
+            {
+                Debug.LogWarning($"[{nameof(Extensions)}] Mesh '{source.name}' is not readable; '{destination.name}' was only overwritten via CopySerialized and may keep stale GPU data.");
+                destination.UploadMeshData(markNoLongerReadable);
+                return;
+            }
+
+            var attributes = source.GetVertexAttributes();
+            int vertexCount = source.vertexCount;
+            int streamCount = 0;
+            foreach (var a in attributes) streamCount = Mathf.Max(streamCount, a.stream + 1);
+
+            destination.Clear();
+            destination.indexFormat = source.indexFormat;
+            destination.SetVertexBufferParams(vertexCount, attributes);
+
+            using (var dataArray = Mesh.AcquireReadOnlyMeshData(source))
+            {
+                var data = dataArray[0];
+                for (int s = 0; s < streamCount; s++)
+                {
+                    var streamData = data.GetVertexData<byte>(s);
+                    if (streamData.Length > 0) destination.SetVertexBufferData(streamData, 0, 0, streamData.Length, s, UnityEngine.Rendering.MeshUpdateFlags.DontRecalculateBounds | UnityEngine.Rendering.MeshUpdateFlags.DontValidateIndices);
+                }
+
+                var indexFormat = data.indexFormat;
+                if (indexFormat == UnityEngine.Rendering.IndexFormat.UInt16)
+                {
+                    var indices = data.GetIndexData<ushort>();
+                    destination.SetIndexBufferParams(indices.Length, indexFormat);
+                    destination.SetIndexBufferData(indices, 0, 0, indices.Length, UnityEngine.Rendering.MeshUpdateFlags.DontRecalculateBounds | UnityEngine.Rendering.MeshUpdateFlags.DontValidateIndices);
+                }
+                else
+                {
+                    var indices = data.GetIndexData<uint>();
+                    destination.SetIndexBufferParams(indices.Length, indexFormat);
+                    destination.SetIndexBufferData(indices, 0, 0, indices.Length, UnityEngine.Rendering.MeshUpdateFlags.DontRecalculateBounds | UnityEngine.Rendering.MeshUpdateFlags.DontValidateIndices);
+                }
+            }
+
+            destination.subMeshCount = source.subMeshCount;
+            for (int i = 0; i < source.subMeshCount; i++) destination.SetSubMesh(i, source.GetSubMesh(i), UnityEngine.Rendering.MeshUpdateFlags.DontRecalculateBounds);
+
+            destination.bindposes = source.bindposes;
+
+            // Raw vertex stream copies don't rebuild the variable bone weight table that GetAllBoneWeights/skinning reads from, so copy it explicitly.
+            var bonesPerVertex = source.GetBonesPerVertex();
+            if (bonesPerVertex.Length > 0)
+            {
+                var allBoneWeights = source.GetAllBoneWeights();
+                destination.SetBoneWeights(bonesPerVertex, allBoneWeights);
+            }
+
+            destination.ClearBlendShapes();
+            if (source.blendShapeCount > 0)
+            {
+                var dv = new Vector3[vertexCount];
+                var dn = new Vector3[vertexCount];
+                var dt = new Vector3[vertexCount];
+                for (int shape = 0; shape < source.blendShapeCount; shape++)
+                {
+                    string shapeName = source.GetBlendShapeName(shape);
+                    int frameCount = source.GetBlendShapeFrameCount(shape);
+                    for (int f = 0; f < frameCount; f++)
+                    {
+                        source.GetBlendShapeFrameVertices(shape, f, dv, dn, dt);
+                        destination.AddBlendShapeFrame(shapeName, source.GetBlendShapeFrameWeight(shape, f), dv, dn, dt);
+                    }
+                }
+            }
+
+            destination.bounds = source.bounds;
+            destination.UploadMeshData(markNoLongerReadable);
+            EditorUtility.SetDirty(destination);
+        }
+
         public static T CreateOrReplaceAsset<T>(this T asset, string path) where T : UnityEngine.Object
         {
             Utils.CreateDirectoryFromAssetPath(path);
@@ -197,8 +285,17 @@ namespace Swole
             }
             else
             {
-                if (typeof(Mesh).IsAssignableFrom(typeof(T))) { (existingAsset as Mesh)?.Clear(); }
-                EditorUtility.CopySerialized(asset, existingAsset);
+                if (asset is Mesh sourceMesh && existingAsset is Mesh existingMesh)
+                {
+                    string name = sourceMesh.name;
+                    sourceMesh.CopyMeshInto(existingMesh);
+                    existingMesh.name = name;
+                }
+                else
+                {
+                    EditorUtility.CopySerialized(asset, existingAsset);
+                    EditorUtility.SetDirty(existingAsset);
+                }
                 asset = existingAsset;
             }
 

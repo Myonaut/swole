@@ -692,8 +692,25 @@ namespace Swole.API.Unity
         }
 #endif
 
+        private static Transform FindDeepChildByName(Transform root, string name)
+        {
+            var queue = new Queue<Transform>();
+            queue.Enqueue(root);
+            while (queue.Count > 0)
+            {
+                var current = queue.Dequeue();
+                for (int i = 0; i < current.childCount; i++)
+                {
+                    var child = current.GetChild(i);
+                    if (child.name == name) return child;
+                    queue.Enqueue(child);
+                }
+            }
+            return null;
+        }
+
         /// <summary>
-        /// Copies all auto flexer data from another component. Transform references are remapped to transforms with the same relative hierarchy path under this component's transform.
+        /// Copies all auto flexer data from another component.
         /// </summary>
         public void CopyFrom(CharacterMuscleAutoFlexer source)
         {
@@ -732,6 +749,7 @@ namespace Swole.API.Unity
                     }
                     path.Reverse();
                     result = dstRoot.Find(string.Join("/", path));
+                    if (result == null) result = FindDeepChildByName(dstRoot, t.name);
                     if (result == null) Debug.LogWarning($"[{nameof(CharacterMuscleAutoFlexer)}] Could not find '{string.Join("/", path)}' under '{dstRoot.name}' while copying auto flexer data.", this);
                 }
                 else

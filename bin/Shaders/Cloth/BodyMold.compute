@@ -15,6 +15,7 @@
 #pragma kernel BodyMold_Tuck
 #pragma kernel BodyMold_TuckPrepareSource
 #pragma kernel BodyMold_TuckBound
+#pragma kernel BodyMold_CreviceBridge
 
 #pragma multi_compile_local _ USE_PROXY_NORMAL_DELTAS
 
@@ -38,6 +39,25 @@ StructuredBuffer<int> _ClothingTriangles;
 RWStructuredBuffer<float> _ClothingStretch;
 StructuredBuffer<float4> _ClothingVertexColors;
 StructuredBuffer<uint> _ClothingVertexWeld;
+StructuredBuffer<float> _CreviceFactors; // per clothing vertex 0-1, baked from body self occlusion
+float _CreviceDampening;
+int _CreviceBridgingRadius; // neighborhood rings sampled by crevice bridging (1-3)
+float _CreviceBridging; // how
+
+// 1 = full collision response, lower in deep body crevices
+float GetCollisionResponse(uint clothingId)
+{
+    if (_CreviceDampening <= 0.0) return 1.0;
+    return 1.0 - saturate(_CreviceFactors[clothingId] * _CreviceDampening);
+}
+
+// Pulls the post collision result back toward the pre collision delta in crevices so opposing walls don't fight and spike.
+void ApplyCreviceDampening(uint clothingId, float3 preCollisionDelta, inout MeshVertexDelta finalOffset)
+{
+    float response = GetCollisionResponse(clothingId);
+    if (response >= 1.0) return;
+    finalOffset.positionDelta = lerp(preCollisionDelta, finalOffset.positionDelta, response);
+}
 
 StructuredBuffer<SkinInfluence> _SkinBindingsReadOnly;
 RWStructuredBuffer<SkinInfluence> _SkinBindings;
@@ -88,6 +108,8 @@ int _ShapeDeltasIndexOffset; // offset into _ShapeDeltas buffer (if used)
     float _ClothBlend; // 0 = legacy behaviour, 1 = full cloth bridging in loose (low vertex color G) areas
     float _NormalRecalculationBlend; // 0..1 how much to blend between original and recalculated normals
     int _InstanceID;
+    int _BodyDeltasIndexOffset; // start of the bound body mesh instance in _BodyDeltas/_BodyPreviousDeltas (shared by all instances of the mesh)
+    int _LiveDeltasIndexOffset; // start of the instance in _Deltas for PrepareLiveVertexData (0 when the buffer is not shared between instances)
     int _CollisionPasses; // number of internal collision resolve passes
     int _BodyVertexCount;
     int _BodyDeltasChanged; // 1 if this dispatch is the first after body update; used to apply delta diffs once.
@@ -132,7 +154,7 @@ void WriteToClothingVertexDeltas(uint idInBuffer, MeshVertexDelta delta)
 
 MeshVertexDelta SampleBodyDelta(uint idInBuffer)
 {
-    MeshVertexDelta delta = _BodyDeltas[idInBuffer];
+    MeshVertexDelta delta = _BodyDeltas[_BodyDeltasIndexOffset + idInBuffer];
     if (_DeltasIndexOffset >= 0)
         delta = MVD_Add(delta, _Deltas[_DeltasIndexOffset + idInBuffer]);
     return delta;
@@ -148,7 +170,7 @@ MeshVertexDelta SamplePreviousBodyDelta(uint idInBuffer)
         return delta;
     }
     
-    MeshVertexDelta delta = _BodyPreviousDeltas[idInBuffer];
+    MeshVertexDelta delta = _BodyPreviousDeltas[_BodyDeltasIndexOffset + idInBuffer];
     if (_DeltasIndexOffset >= 0)
         delta = MVD_Add(delta, _Deltas[_DeltasIndexOffset + idInBuffer]);
     return delta;
@@ -1273,6 +1295,75 @@ void CalculateBounds_Reduce(uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_Dispa
     }
 }
 
+// Crevice bridging: in deep body folds, opposing walls push the cloth in different directions and it gets sucked into the crease and spikes.
+// Pull crevice vertex deltas toward the average of their neighbors so the fabric spans the crease instead of following it.
+void ApplyCreviceBridging(uint clothingId, inout MeshVertexDelta finalOffset)
+{
+    if (_CreviceBridging <= 0.0) return;
+    float crevice = saturate(_CreviceFactors[clothingId]);
+    float amount = saturate(crevice * _CreviceBridging);
+    if (amount <= 1e-4) return;
+
+    int connCount = _VertexConnectionCounts[clothingId];
+    if (connCount <= 0) return;
+    int connStart = _VertexConnectionStartIndices[clothingId];
+
+    int rings = clamp(_CreviceBridgingRadius, 1, 3);
+    float3 sum = float3(0, 0, 0);
+    float wSum = 0.0;
+    for (int a = 0; a < connCount; a++)
+    {
+        WeightedVertexConnection c = _VertexConnections[connStart + a];
+        // prefer less creviced neighbors so the span is anchored on the cheeks, not the crease floor
+        float w = max(1e-3, c.weight) * (1.0 - saturate(_CreviceFactors[c.index]) * 0.75);
+        sum += SampleClothingVertexPositionDelta(c.index, _IndexOffset) * w;
+        wSum += w;
+
+        if (rings < 2) continue;
+        // wider neighborhood (neighbors of neighbors) so dense meshes can span wide creases; falls off with ring distance
+        int c2Count = _VertexConnectionCounts[c.index];
+        int c2Start = _VertexConnectionStartIndices[c.index];
+        for (int b = 0; b < c2Count; b++)
+        {
+            WeightedVertexConnection c2 = _VertexConnections[c2Start + b];
+            if ((uint) c2.index == clothingId) continue;
+            float w2 = 0.5 * w * max(1e-3, c2.weight) * (1.0 - saturate(_CreviceFactors[c2.index]) * 0.75);
+            sum += SampleClothingVertexPositionDelta(c2.index, _IndexOffset) * w2;
+            wSum += w2;
+
+            if (rings < 3) continue;
+            int c3Count = _VertexConnectionCounts[c2.index];
+            int c3Start = _VertexConnectionStartIndices[c2.index];
+            for (int d = 0; d < c3Count; d++)
+            {
+                WeightedVertexConnection c3 = _VertexConnections[c3Start + d];
+                if ((uint) c3.index == clothingId) continue;
+                float w3 = 0.5 * w2 * max(1e-3, c3.weight) * (1.0 - saturate(_CreviceFactors[c3.index]) * 0.75);
+                sum += SampleClothingVertexPositionDelta(c3.index, _IndexOffset) * w3;
+                wSum += w3;
+            }
+        }
+    }
+    if (wSum <= 1e-6) return;
+
+    finalOffset.positionDelta = lerp(finalOffset.positionDelta, sum / wSum, amount);
+}
+
+// Extra standalone bridging pass (ping-pong), dispatched after the mold kernel so wide creases on dense meshes fill in.
+[numthreads(256, 1, 1)]
+void BodyMold_CreviceBridge(uint3 dtid : SV_DispatchThreadID)
+{
+    uint id;
+    uint idInBuffer;
+    GetClothingIds(dtid.x, id, idInBuffer);
+    if (id >= _VertexCount)
+        return;
+
+    MeshVertexDelta finalOffset = SampleClothingVertexDelta(id, _IndexOffset);
+    ApplyCreviceBridging(id, finalOffset);
+    WriteToClothingVertexDeltas(idInBuffer, finalOffset);
+}
+
 [numthreads(256,1,1)]
 void BodyMold_VertexCloud(uint3 dtid : SV_DispatchThreadID)
 {
@@ -1297,7 +1388,7 @@ void BodyMold_VertexCloud(uint3 dtid : SV_DispatchThreadID)
     {
         // iterate small number of internal passes to relax multi-triangle collisions
         int passes = max(1, _CollisionPasses);
-        float relax = saturate(_CollisionRelaxation);
+        float relax = saturate(_CollisionRelaxation) * GetCollisionResponse(id);
         for (int p = 0; p < passes; p++)
         {
             float3 worldStart = localBaseVertex.position + origOffset.positionDelta;
@@ -1367,6 +1458,7 @@ void BodyMold_VertexCloud(uint3 dtid : SV_DispatchThreadID)
         }
     }
 
+    ApplyCreviceBridging(id, finalOffset);
     WriteToClothingVertexDeltas(idInBuffer, finalOffset);
     _ClothingStretch[id] = avgStretch;
 }
@@ -1856,13 +1948,16 @@ void BodyMold_Triangle(uint3 dtid : SV_DispatchThreadID)
         return;
 
     localBaseVertex.position = localBaseVertex.position - thicknessVector;
-    
+    float3 preCollisionDeltaT = finalOffset.positionDelta;
+
     bool foundTri;
     bool anyFront;
     float3 worldPos = CollideWithBodyTriangles_TriangleBased(tid, id, 0.0, localBaseVertex, origOffset, finalOffset, foundTri, anyFront);
     bool foundTri2;
     bool anyFront2;
     worldPos = CollideWithBodyTriangles(tid, id, 0.0, localBaseVertex, origOffset, finalOffset, foundTri2, anyFront2);
+    ApplyCreviceDampening(id, preCollisionDeltaT, finalOffset);
+    ApplyCreviceBridging(id, finalOffset);
     //SmoothConnectionDivergence(id, localBaseVertex, finalOffset, _FrontPushFactor);
     
     WriteToClothingVertexDeltas(idInBuffer, finalOffset);
@@ -2461,7 +2556,10 @@ void BodyMold_SDF(uint3 dtid : SV_DispatchThreadID)
     
     localBaseVertex.position = localBaseVertex.position - thicknessVector;
     
+    float3 preCollisionDeltaS = finalOffset.positionDelta;
     CollideWithSDF(_BodySDFTex, 0.005 * avgStretch, localBaseVertex, 1.0, _SDFOuterThicknessStrength, finalOffset);
+    ApplyCreviceDampening(id, preCollisionDeltaS, finalOffset);
+    ApplyCreviceBridging(id, finalOffset);
     //SmoothConnectionDivergence(id, localBaseVertex, finalOffset, _FrontPushFactor * 0.5);
     
     WriteToClothingVertexDeltas(idInBuffer, finalOffset);
@@ -2532,6 +2630,8 @@ void BodyMold_TriangleSDF(uint3 dtid : SV_DispatchThreadID)
         finalOffset = finalOffset2;
     }
 
+    ApplyCreviceDampening(id, preCollisionDelta, finalOffset);
+    ApplyCreviceBridging(id, finalOffset);
     LimitSpikesSDF(_BodySDFTex, sampler_BodySDFTex, localBaseVertex.position, preCollisionDelta, 0.01 * avgStretch, finalOffset);
     LimitDeltaOutlier(id, SampleClothingVertexData(id).position, 1.5 * max(1.0, avgStretch) * (1.0 + clothAmount * 2.0), preCollisionDelta - SampleClothingVertexPositionDelta(id, _IndexOffset), finalOffset);
     ClampOutsideSDF(_BodySDFTex, sampler_BodySDFTex, 0.0, localBaseVertex.position, localBaseVertex.normal, finalOffset);
@@ -2893,6 +2993,8 @@ void BodyMoldCloth_TriangleSDF(uint3 dtid : SV_DispatchThreadID)
     finalOffset2.positionDelta = finalOffset2.positionDelta + thicknessVector; 
     
     finalOffset = MVD_Lerp(finalOffset2, origOffset, tightness); 
+    ApplyCreviceDampening(id, preCollisionDelta, finalOffset);
+    ApplyCreviceBridging(id, finalOffset);
 
     LimitSpikesSDF(_BodySDFTex, sampler_BodySDFTex, localBaseVertex.position, preCollisionDelta, thickness + 0.01 * stretch, finalOffset);
     LimitDeltaOutlier(id, localBaseVertex.position, 1.5 * max(1.0, stretch), preCollisionDelta - origOffset.positionDelta, finalOffset);
@@ -3372,7 +3474,7 @@ void PrepareLiveVertexData(uint3 id : SV_DispatchThreadID)
     if (vertexIndex >= _VertexCount)
         return;
     
-    MeshVertexDelta delta = _Deltas[vertexIndex];
+    MeshVertexDelta delta = _Deltas[_LiveDeltasIndexOffset + vertexIndex];
 #if USE_PROXY_NORMAL_DELTAS
     delta.normalDelta = _ClothingProxyNormalDeltasReadOnly[vertexIndex];
 #endif

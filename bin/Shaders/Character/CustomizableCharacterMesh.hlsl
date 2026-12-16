@@ -645,9 +645,12 @@ void ApplyMuscleShapes_float(float4 muscleData, float4 fatData, float bustFactor
     CalculateMuscleShapeAffectors(muscleData, fatData, bustFactor, nerf, fatSat);
 	float massWeight = max(muscleData.x, _DefaultShapeMuscleWeight * fatSat);
 	massWeight = max(_MinMassShapeWeight, massWeight);
+	
+    float tempFlexNerf = lerp(1, 0.5, saturate((muscleData.x - 0.25) / 1.1)); // nerf flex for big masses since high masses already look a bit flexed
+    tempFlexNerf = tempFlexNerf * lerp(0.5, 1, saturate(muscleData.x / 0.4));
 
 	ApplyMultiShape_float(_MuscleMassShapeIndex, massWeight, nerf, vertexIndex, vertexCount, outPosition, outNormal, outTangent, outPosition, outNormal, outTangent);
-	ApplyMultiShape_float(_FlexShapeIndex, muscleData.y, nerf, vertexIndex, vertexCount, outPosition, outNormal, outTangent, outPosition, outNormal, outTangent);
+	ApplyMultiShape_float(_FlexShapeIndex, muscleData.y, nerf * tempFlexNerf, vertexIndex, vertexCount, outPosition, outNormal, outTangent, outPosition, outNormal, outTangent);
 
 }
 void ApplyFlexShapes_float(float4 muscleData, float4 fatData, float bustFactor, int vertexIndex, int vertexCount, float3 inPosition, float3 inNormal, float3 inTangent, out float3 outPosition, out float3 outNormal, out float3 outTangent)
@@ -662,7 +665,11 @@ void ApplyFlexShapes_float(float4 muscleData, float4 fatData, float bustFactor, 
     CalculateMuscleShapeAffectors(muscleData, fatData, bustFactor, nerf, fatSat);
     float3 startN = outNormal;
     float3 startT = outTangent;
-	ApplyMultiShape_float(_FlexShapeIndex, muscleData.y, nerf, vertexIndex, vertexCount, outPosition, outNormal, outTangent, outPosition, outNormal, outTangent);
+	
+    float tempFlexNerf = lerp(1, 0.5, saturate((muscleData.x - 0.25) / 1.1)); // nerf flex for big masses since high masses already look a bit flexed
+    tempFlexNerf = tempFlexNerf * lerp(0.5, 1, saturate(muscleData.x / 0.4));
+	
+	ApplyMultiShape_float(_FlexShapeIndex, muscleData.y, nerf * tempFlexNerf, vertexIndex, vertexCount, outPosition, outNormal, outTangent, outPosition, outNormal, outTangent);
     float nM = lerp(1, 0.2, nerf);
     outNormal = lerp(startN, outNormal, nM);
     outTangent = lerp(startT, outTangent, nM); 

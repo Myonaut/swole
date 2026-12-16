@@ -68,7 +68,19 @@ namespace Swole.Morphing
         /// <summary>
         /// Global backend used by all mesh groups to compute dynamic mesh shaping.
         /// </summary>
-        public static ShapingBackend Backend = ShapingBackend.CPUJobs;
+        public static ShapingBackend Backend = ShapingBackend.GPUCompute;
+
+#if UNITY_EDITOR
+        /// <summary>
+        /// In the editor, randomly picks the GPU or CPU jobs backend on each play session so issues in either pipeline get caught.
+        /// </summary>
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void RandomizeEditorBackend()
+        {
+            Backend = UnityEngine.Random.value < 0.5f ? ShapingBackend.GPUCompute : ShapingBackend.CPUJobs;
+            Debug.Log($"[CustomizableCharacterMeshV2] Editor play session using shaping backend: {Backend} (effective: {EffectiveBackend})");
+        }
+#endif
 
         public const string ShapingComputeShaderResourceName = "CCMV2Shaping";
 

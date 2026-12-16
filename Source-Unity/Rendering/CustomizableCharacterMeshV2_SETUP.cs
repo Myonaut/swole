@@ -541,6 +541,8 @@ namespace Swole.Morphing
             public string shapesInstanceParent;
             public string rigInstanceParent;
             public string characterInstanceParent;
+            [Tooltip("If set, this mesh will not own a vertex (coverage) mask buffer and will instead sample the buffer of the named mesh object. The transferred surface index of that mesh is stored in the vertex mask source index uv channel/element. The surface transfer base mesh must be the referenced mesh.")]
+            public string vertexMaskInstanceParent;
 
             public bool applyInitialOffset;
             public Vector3 initialOffset;
@@ -591,6 +593,10 @@ namespace Swole.Morphing
         public RGBAChannel nearestVertexIndexElement = RGBAChannel.R;
         protected Vector4 StoreIndexInUV(Vector4 uv, int index) => MorphUtils.StoreIndexInUV(nearestVertexIndexElement, uv, index);
         protected int FetchIndexFromUV(Vector4 uv) => MorphUtils.FetchIndexFromUV(nearestVertexIndexElement, uv);
+        [Tooltip("The uv channel used by dependent meshes to store the vertex index of the referenced mesh whose vertex mask buffer they sample.")]
+        public UVChannelURP vertexMaskSourceIndexUVChannel = UVChannelURP.UV3;
+        [Tooltip("The uv element used by dependent meshes to store the vertex index of the referenced mesh whose vertex mask buffer they sample.")]
+        public RGBAChannel vertexMaskSourceIndexElement = RGBAChannel.G;
 
         public int primaryMeshObject;
 
@@ -732,11 +738,23 @@ namespace Swole.Morphing
 
         #endregion
 
+        public const double executeInitialDelaySeconds = 10;
+
+        [NonSerialized]
+        private DateTime enableTime = DateTime.MaxValue;
+
+        protected void OnEnable()
+        {
+            enableTime = DateTime.UtcNow;
+        }
+
         protected void Update()
         {
             if (execute)
             {
                 execute = false;
+                if ((DateTime.UtcNow - enableTime).TotalSeconds < executeInitialDelaySeconds) return;
+
                 Execute();
             }
         }
@@ -1819,6 +1837,30 @@ namespace Swole.Morphing
                                     mainMesh = surfaceTransferredMesh = MorphUtils.TransferSurfaceData(mainMesh, true, settings, surfaceDataTransferVertexData, perShapeSurfaceDataTransferVertexData);
                                 }
 
+                                if (!string.IsNullOrWhiteSpace(objectSetup.vertexMaskInstanceParent))
+                                {
+                                    var maskIndexUVs = mainMesh.GetUVsByChannelAsListV4((int)vertexMaskSourceIndexUVChannel);
+                                    if (maskIndexUVs == null || maskIndexUVs.Count < mainMesh.vertexCount)
+                                    {
+                                        maskIndexUVs = new List<Vector4>();
+                                        for (int v = 0; v < mainMesh.vertexCount; v++) maskIndexUVs.Add(Vector4.zero);
+                                    }
+
+                                    for (int v = 0; v < surfaceDataTransferVertexData.Length && v < maskIndexUVs.Count; v++)
+                                    {
+                                        var transferData = surfaceDataTransferVertexData[v];
+                                        int sourceIndex = transferData.closestIndex0;
+                                        float sourceWeight = transferData.closestWeight0;
+                                        if (transferData.closestWeight1 > sourceWeight) { sourceIndex = transferData.closestIndex1; sourceWeight = transferData.closestWeight1; }
+                                        if (transferData.closestWeight2 > sourceWeight) { sourceIndex = transferData.closestIndex2; }
+                                        if (transferData.closestMesh != 0) sourceIndex = 0;
+
+                                        maskIndexUVs[v] = MorphUtils.StoreIndexInUV(vertexMaskSourceIndexElement, maskIndexUVs[v], sourceIndex);
+                                    }
+
+                                    mainMesh.SetUVs((int)vertexMaskSourceIndexUVChannel, maskIndexUVs);
+                                }
+
                             }
                         }
 
@@ -1913,6 +1955,9 @@ namespace Swole.Morphing
 
                         tempMatrices.Clear();
                         var origBindPose = mainMesh.bindposes;
+                        // bone weights transferred from the base meshes use the base bone order, so the base bindposes must take priority over any the local mesh was exported with
+                        bool preferBaseBindPose = objectSetup.transferBoneWeights && surfaceTransferBaseMeshes != null && surfaceTransferBaseMeshes.Count > 0;
+                        if (preferBaseBindPose) origBindPose = null;
                         if ((origBindPose == null || origBindPose.Length <= 0) && surfaceTransferBaseMeshes != null)
                         {
                             foreach(var baseMesh in surfaceTransferBaseMeshes)
@@ -1924,6 +1969,7 @@ namespace Swole.Morphing
                             }
                         }
                         if ((origBindPose == null || origBindPose.Length <= 0) && (objectSetup.skinnedRendererReference != null && objectSetup.skinnedRendererReference.sharedMesh != null)) origBindPose = objectSetup.skinnedRendererReference.sharedMesh.bindposes;
+                        if (preferBaseBindPose && (origBindPose == null || origBindPose.Length <= 0)) origBindPose = mainMesh.bindposes;
                         /*if (objectSetup.skinnedRendererReference == null || objectSetup.avatar == null)
                         {
                             tempMatrices.AddRange(origBindPose);
@@ -3174,6 +3220,28 @@ namespace Swole.Morphing
 
                                     outputMesh.SetUVs((int)nearestVertexIndexUVChannel, uv3);
 
+                                    if (!string.IsNullOrWhiteSpace(objectSetup.vertexMaskInstanceParent))
+                                    {
+                                        var mainMaskIndexUVs = mainMesh.GetUVsByChannelAsListV4((int)vertexMaskSourceIndexUVChannel);
+                                        var lodMaskIndexUVs = outputMesh.GetUVsByChannelAsListV4((int)vertexMaskSourceIndexUVChannel);
+                                        if (lodMaskIndexUVs == null || lodMaskIndexUVs.Count < outputMesh.vertexCount)
+                                        {
+                                            lodMaskIndexUVs = new List<Vector4>();
+                                            for (int c = 0; c < outputMesh.vertexCount; c++) lodMaskIndexUVs.Add(Vector4.zero);
+                                        }
+
+                                        if (mainMaskIndexUVs != null && mainMaskIndexUVs.Count > 0)
+                                        {
+                                            for (int c = 0; c < lodMaskIndexUVs.Count; c++)
+                                            {
+                                                int sourceIndex = MorphUtils.FetchIndexFromUV(vertexMaskSourceIndexElement, mainMaskIndexUVs[Mathf.Clamp(nearestVertices[c], 0, mainMaskIndexUVs.Count - 1)]);
+                                                lodMaskIndexUVs[c] = MorphUtils.StoreIndexInUV(vertexMaskSourceIndexElement, lodMaskIndexUVs[c], sourceIndex);
+                                            }
+
+                                            outputMesh.SetUVs((int)vertexMaskSourceIndexUVChannel, lodMaskIndexUVs);
+                                        }
+                                    }
+
                                     if ((!lodMesh.HasVertexAttribute(UnityEngine.Rendering.VertexAttribute.Color) || !objectSetup.preserveLodMeshVertexColors) && (baseColors != null && baseColors.Length > 0))
                                     {
                                         Color[] copyColors = new Color[outputMesh.vertexCount];
@@ -3887,6 +3955,12 @@ namespace Swole.Morphing
                     int characterInstanceIndex = IndexOfMeshObject(target.characterInstanceParent);
                     if (characterInstanceIndex >= 0) characterMesh.characterInstanceReference = characterMeshes[characterInstanceIndex];
 
+                    int vertexMaskInstanceIndex = IndexOfMeshObject(target.vertexMaskInstanceParent);
+                    if (characterMesh is CustomizableCharacterMeshV2 characterMeshV2)
+                    {
+                        characterMeshV2.vertexMaskInstanceReference = vertexMaskInstanceIndex >= 0 && vertexMaskInstanceIndex != objectIndex ? characterMeshes[vertexMaskInstanceIndex] as CustomizableCharacterMeshV2 : null;
+                    }
+
                     /*if (gc != null && target.isBreastMesh)
                     {
                         if (gc.breastMeshes == null) gc.breastMeshes = new List<CustomizableCharacterMesh>();
@@ -3935,8 +4009,54 @@ namespace Swole.Morphing
 
             #region Asset Saving
 #if UNITY_EDITOR
-            foreach (var mesh in outputMeshes)
+            // existing assets are overwritten in place so they keep their GUID (deleting and recreating them breaks every external reference)
+            var replacedAssets = new Dictionary<UnityEngine.Object, UnityEngine.Object>();
+            void RemapReferences(UnityEngine.Object target)
             {
+                if (target == null || replacedAssets.Count <= 0) return;
+                var so = new SerializedObject(target);
+                var prop = so.GetIterator();
+                bool changed = false;
+                while (prop.Next(true))
+                {
+                    if (prop.propertyType != SerializedPropertyType.ObjectReference || prop.objectReferenceValue == null) continue;
+                    if (replacedAssets.TryGetValue(prop.objectReferenceValue, out var replacement))
+                    {
+                        prop.objectReferenceValue = replacement;
+                        changed = true;
+                    }
+                }
+                if (changed) so.ApplyModifiedPropertiesWithoutUndo();
+            }
+            T SaveOrOverwrite<T>(T asset, string path) where T : UnityEngine.Object
+            {
+                if (asset is Mesh sourceMesh)
+                {
+                    sourceMesh.UploadMeshData(false);
+                }
+
+                var existing = AssetDatabase.LoadAssetAtPath<T>(path);
+                if (existing != null && existing != asset && existing.GetType() == asset.GetType())
+                {
+                    string name = asset.name;
+                    if (asset is Mesh srcMesh && existing is Mesh existingMesh) srcMesh.CopyMeshInto(existingMesh);
+                    else EditorUtility.CopySerialized(asset, existing);
+                    existing.name = name;
+
+                    EditorUtility.SetDirty(existing);
+                    AssetDatabase.SaveAssetIfDirty(existing);
+                    replacedAssets[asset] = existing;
+                    return existing;
+                }
+
+                if (existing != null) AssetDatabase.DeleteAsset(path);
+                AssetDatabase.CreateAsset(asset, path);
+                return asset;
+            }
+
+            for (int m = 0; m < outputMeshes.Count; m++)
+            {
+                var mesh = outputMeshes[m];
                 string meshSavePath = Extensions.CreateUnityAssetPathString(assetSavePath, mesh.name, ".asset");
                 string fullPath = Path.Combine(new DirectoryInfo(Application.dataPath).Parent.FullName, meshSavePath);
                 if (!Directory.Exists(Path.GetDirectoryName(fullPath)))
@@ -3947,8 +4067,7 @@ namespace Swole.Morphing
 
                 if (!AssetDatabase.IsNativeAsset(mesh))
                 {
-                    AssetDatabase.DeleteAsset(meshSavePath);
-                    AssetDatabase.CreateAsset(mesh, meshSavePath); 
+                    outputMeshes[m] = SaveOrOverwrite(mesh, meshSavePath);
 
                     Debug.Log("Saved mesh " + mesh.name);
                 }
@@ -3961,8 +4080,10 @@ namespace Swole.Morphing
                 }
             }
 
-            foreach (var outputData in outputDatas)
+            for (int d = 0; d < outputDatas.Count; d++)
             {
+                var outputData = outputDatas[d];
+                if (outputData is CustomizableCharacterMeshV2_DATA freshDataV2 && freshDataV2.SerializedData != null) freshDataV2.SerializedData.ClearPrecache(); // never carry over cached data built from a previous mesh
                 string savePath = Extensions.CreateUnityAssetPathString(dataSavePath, outputData.name, ".asset");
                 string fullPath = Path.Combine(new DirectoryInfo(Application.dataPath).Parent.FullName, savePath);
                 if (!Directory.Exists(Path.GetDirectoryName(fullPath)))
@@ -3973,16 +4094,26 @@ namespace Swole.Morphing
 
                 if (!AssetDatabase.IsNativeAsset(outputData))
                 {
-                    AssetDatabase.DeleteAsset(savePath);
-                    AssetDatabase.CreateAsset(outputData, savePath);
+                    RemapReferences(outputData); // point at overwritten meshes before copying
+                    outputData = outputDatas[d] = SaveOrOverwrite(outputData, savePath);
                 }
                 else
                 {
+                    RemapReferences(outputData);
                     EditorUtility.SetDirty(outputData);
                     AssetDatabase.SaveAssetIfDirty(outputData);
                 }
 
+                if (outputData is CustomizableCharacterMeshV2_DATA savedDataV2 && savedDataV2.SerializedData != null) savedDataV2.SerializedData.ClearPrecache(); // overwritten assets may retain stale precache arrays
                 if (outputData is CustomizableCharacterMeshBase.ICustomizableCharacterMeshBaseData customizableOutputData) customizableOutputData.Precache();
+            }
+
+            if (replacedAssets.Count > 0 && outputPrefab != null)
+            {
+                foreach (var component in outputPrefab.GetComponentsInChildren<Component>(true))
+                {
+                    if (component != null) RemapReferences(component);
+                }
             }
 
             string prefabPath = Extensions.CreateUnityAssetPathString(prefabSavePath, outputPrefab.name, ".prefab");

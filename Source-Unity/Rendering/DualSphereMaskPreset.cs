@@ -66,72 +66,16 @@ namespace Swole.Rendering
                     fallbackRule = rule;
                 }
 
-                // 1. Check Excluded Tags
-                bool isExcluded = false;
-                if (rule.excludedTags != null)
-                {
-                    for (int e = 0; e < rule.excludedTags.Count; e++)
-                    {
-                        if (target.HasTag(rule.excludedTags[e]))
-                        {
-                            isExcluded = true;
-                            break;
-                        }
-                    }
-                }
-                if (isExcluded) continue;
+                var match = Tags.Evaluate(target, target.maskingId, rule.targetIds, rule.requiredTags, rule.excludedTags, rule.preferredTags);
+                if (!match.passed) continue;
 
-                // 2. Check Required Tags
-                bool missingRequired = false;
-                if (rule.requiredTags != null)
-                {
-                    for (int r = 0; r < rule.requiredTags.Count; r++)
-                    {
-                        if (!target.HasTag(rule.requiredTags[r]))
-                        {
-                            missingRequired = true;
-                            break;
-                        }
-                    }
-                }
-                if (missingRequired) continue;
-
-                // 3. Check Exact ID Match
-                bool idMatch = false;
-                if (rule.targetIds != null)
-                {
-                    for (int idIdx = 0; idIdx < rule.targetIds.Count; idIdx++)
-                    {
-                        if (target.HasId(rule.targetIds[idIdx]))
-                        {
-                            idMatch = true;
-                            break;
-                        }
-                    }
-                }
-
-                // 4. Score Preferred Tags
-                int tagScore = 0;
-                if (rule.preferredTags != null)
-                {
-                    for (int p = 0; p < rule.preferredTags.Count; p++)
-                    {
-                        if (target.HasTag(rule.preferredTags[p]))
-                            tagScore++;
-                    }
-                }
+                bool idMatch = match.idMatch;
+                int tagScore = match.score;
 
                 // Handle Additive Rules separately
                 if (rule.isAdditive)
                 {
-                    bool hasPositiveCriteria = (rule.targetIds != null && rule.targetIds.Count > 0) ||
-                                               (rule.requiredTags != null && rule.requiredTags.Count > 0) ||
-                                               (rule.preferredTags != null && rule.preferredTags.Count > 0);
-
-                    if (hasPositiveCriteria && (idMatch || tagScore > 0 || (rule.requiredTags != null && rule.requiredTags.Count > 0)))
-                    {
-                        outMatchedRules.Add(rule);
-                    }
+                    if (match.IsMatch) outMatchedRules.Add(rule);
                     continue;
                 }
 

@@ -1346,13 +1346,13 @@ namespace Swole.Morphing
                             vertexMask.Release();
                             vertexMask = null;
                         }
+                    }
 
-                        if (activeInstances != null)
+                    if (activeInstances != null)
+                    {
+                        foreach (var inst in activeInstances.Values)
                         {
-                            foreach (var inst in activeInstances.Values)
-                            {
-                                inst.NotifyVertexMaskUsageChanged();
-                            }
+                            inst.NotifyVertexMaskUsageChanged();
                         }
                     }
                 }
@@ -1394,7 +1394,9 @@ namespace Swole.Morphing
             private NativeList<float2> bustSizes;
             public void SetBustSizeUnsafe(int instanceIndex, float2 bustSize)
             {
-                bustSizes[instanceIndex] = bustSize;
+                // bustSizes is read directly by scheduled finalize jobs (no double buffer), so they must finish before writing.
+                activeJob.Complete();
+                bustSizes[instanceIndex] = bustSize; 
             }
             public float2 GetBustSizeUnsafe(int instanceIndex)
             {
@@ -5372,6 +5374,23 @@ namespace Swole.Morphing
 
             private static readonly List<GroupControlWeight2> tempGroupControlWeights = new List<GroupControlWeight2>();
             private static readonly List<GroupVertexControlWeight> tempGroupVertexWeights = new List<GroupVertexControlWeight>();
+            public void ClearPrecache()
+            {
+                precache_meshShapeDeltas = null;
+                precache_meshShapeFrameWeights = null;
+                precache_meshShapeInfos = null;
+                precache_vertexGroups = null;
+                precache_blankMuscleGroupControlWeights = null;
+                precache_muscleGroupVertexWeights = null;
+                precache_blankFatGroupControlWeights = null;
+                precache_fatGroupVertexWeights = null;
+                precache_blankVariationGroupControlWeights = null;
+                precache_variationGroupVertexWeights = null;
+                precache_muscleGroupInfluences = null;
+                precache_fatGroupInfluences = null;
+                precache_meshShapeFrameDeltas = null;
+                precache_vertexColorDeltas = null;
+            }
             public override bool Precache()
             {
                 bool didPrecache = false;
@@ -5667,6 +5686,7 @@ namespace Swole.Morphing
 
         protected override void OnDestroyed()
         {
+            UnbindVertexMaskReference();
             base.OnDestroyed();
         }
 
@@ -5716,6 +5736,9 @@ namespace Swole.Morphing
             instance.ListenForSkinningModeChange(NotifySkinningModeChanged);
 
             OnClaimInstance?.Invoke(instance);
+            ApplyIDsToChildren();
+
+            BindVertexMaskReference();
         }
 
         protected override void OnAwake()
@@ -6483,9 +6506,131 @@ namespace Swole.Morphing
             OnVertexMaskReset?.Invoke();
         }
 
+        public const string _vertexMaskInstanceIDPropertyName = "_VertexMaskInstanceID";
+        public const string _vertexMaskVertexCountPropertyName = "_VertexMaskVertexCount";
+
+        [Tooltip("If set, this mesh does not own a vertex mask buffer and instead samples the vertex mask buffer of the referenced mesh. Requests to create or write to its own vertex mask are ignored.")]
+        public CustomizableCharacterMeshV2 vertexMaskInstanceReference;
+        public CustomizableCharacterMeshV2 VertexMaskInstanceReference
+        {
+            get => vertexMaskInstanceReference;
+            set
+            {
+                vertexMaskInstanceReference = value;
+                if (HasValidInstance) BindVertexMaskReference();
+            }
+        }
+
+        /// <summary>
+        /// True if this mesh owns its vertex mask buffer (it is not dependent on another mesh's buffer).
+        /// </summary>
+        public bool OwnsVertexMask => vertexMaskInstanceReference == null || ReferenceEquals(vertexMaskInstanceReference, this);
+        protected bool CanWriteVertexMask => OwnsVertexMask && instance != null && instance.IsValid && instance.OwnerGroup.UseVertexMask;
+
+        /// <summary>
+        /// Enables the vertex mask buffer for this mesh's group. Ignored if this mesh depends on another mesh's vertex mask.
+        /// </summary>
+        public bool RequestVertexMask()
+        {
+            if (!OwnsVertexMask || instance == null || !instance.IsValid) return false;
+            instance.OwnerGroup.UseVertexMask = true;
+            return true;
+        }
+
+        private CustomizableCharacterMeshV2 boundVertexMaskReference;
+        private InstanceV2 boundVertexMaskReferenceInstance;
+
+        protected void BindVertexMaskReference()
+        {
+            var reference = OwnsVertexMask ? null : vertexMaskInstanceReference;
+            if (!ReferenceEquals(boundVertexMaskReference, reference))
+            {
+                UnbindVertexMaskReference();
+
+                boundVertexMaskReference = reference;
+                if (reference != null)
+                {
+                    reference.OnClaimInstance.AddListener(OnVertexMaskReferenceClaimInstance);
+                    reference.ListenForVertexMaskRebuild(ApplyVertexMaskReferenceToMaterials);
+                }
+            }
+
+            if (reference != null) 
+            {
+                OnVertexMaskReferenceClaimInstance(reference.Instance2);
+            }
+            else
+            {
+                var group = MeshGroup2;
+                if (group != null && !group.UseVertexMask) group.RemoveVertexMaskMaterialOverrides(MaterialInstances);
+            }
+        }
+
+        protected void UnbindVertexMaskReference()
+        {
+            if (boundVertexMaskReferenceInstance != null)
+            {
+                boundVertexMaskReferenceInstance.EndListenForVertexMaskUsageChange(ApplyVertexMaskReferenceToMaterials);
+                boundVertexMaskReferenceInstance = null;
+            }
+
+            if (boundVertexMaskReference != null)
+            {
+                boundVertexMaskReference.OnClaimInstance.RemoveListener(OnVertexMaskReferenceClaimInstance);
+                boundVertexMaskReference.EndListenForVertexMaskRebuild(ApplyVertexMaskReferenceToMaterials);
+                boundVertexMaskReference = null;
+            }
+        }
+
+        private void OnVertexMaskReferenceClaimInstance(InstanceV2 referenceInstance)
+        {
+            if (!ReferenceEquals(boundVertexMaskReferenceInstance, referenceInstance))
+            {
+                if (boundVertexMaskReferenceInstance != null) boundVertexMaskReferenceInstance.EndListenForVertexMaskUsageChange(ApplyVertexMaskReferenceToMaterials);
+                boundVertexMaskReferenceInstance = referenceInstance;
+                if (boundVertexMaskReferenceInstance != null) boundVertexMaskReferenceInstance.ListenForVertexMaskUsageChange(ApplyVertexMaskReferenceToMaterials);
+            }
+
+            ApplyVertexMaskReferenceToMaterials();
+        }
+
+        /// <summary>
+        /// Binds the referenced mesh's vertex mask buffer to this mesh's materials, along with the referenced instance id and vertex count used to index it.
+        /// </summary>
+        public void ApplyVertexMaskReferenceToMaterials()
+        {
+            if (OwnsVertexMask || !HasValidInstance) return;
+
+            var materials = MaterialInstances;
+            if (materials == null) return;
+
+            var reference = vertexMaskInstanceReference;
+            var referenceGroup = reference.HasValidInstance ? reference.MeshGroup2 : null;
+            var buffer = referenceGroup != null && referenceGroup.UseVertexMask ? referenceGroup.VertexMask : null;
+            bool valid = buffer != null && buffer.IsValid() && reference.SubData != null;
+
+            var propertyName = SubData.VertexMaskPropertyName;
+            foreach (var material in materials)
+            {
+                if (material == null) continue;
+
+                if (valid)
+                {
+                    material.SetBuffer(propertyName, buffer);
+                    material.SetFloat(_vertexMaskInstanceIDPropertyName, reference.InstanceID);
+                    material.SetFloat(_vertexMaskVertexCountPropertyName, reference.SubData.VertexCount);
+                    material.EnableKeyword(MeshGroupV2._vertexMaskKeyword);
+                }
+                else
+                {
+                    material.DisableKeyword(MeshGroupV2._vertexMaskKeyword);
+                }
+            }
+        }
+
         public void RebuildVertexMask()
         {
-            if (instance == null || !instance.IsValid || !instance.OwnerGroup.UseVertexMask) return;
+            if (!CanWriteVertexMask) return;
             var subData = SubData;
             instance.OwnerGroup.VertexMask.SetData(subData.EmptyWeights, 0, InstanceID * subData.VertexCount, subData.VertexCount);
             NotifyVertexMaskReset();
@@ -6493,21 +6638,21 @@ namespace Swole.Morphing
 
         public void OverwriteVertexMask(float[] weights, int inputArrayStartIndex = 0)
         {
-            if (instance == null || !instance.IsValid || !instance.OwnerGroup.UseVertexMask) return;
+            if (!CanWriteVertexMask) return;
             var subData = SubData;
             instance.OwnerGroup.VertexMask.SetData(weights, inputArrayStartIndex, InstanceID * subData.VertexCount, subData.VertexCount);
         }
 
         public void OverwriteVertexMask(NativeArray<float> weights, int inputArrayStartIndex = 0)
         {
-            if (instance == null || !instance.IsValid || !instance.OwnerGroup.UseVertexMask) return;
+            if (!CanWriteVertexMask) return;
             var subData = SubData;
             instance.OwnerGroup.VertexMask.SetData(weights, inputArrayStartIndex, InstanceID * subData.VertexCount, subData.VertexCount);  
         }
 
         public void WriteToVertexMask(float[] weights, int inputArrayStartIndex = 0)
         {
-            if (instance == null || !instance.IsValid || !instance.OwnerGroup.UseVertexMask) return;
+            if (!CanWriteVertexMask) return;
 
             var subData = SubData;
             var vertexCount = subData.VertexCount;
@@ -6515,7 +6660,7 @@ namespace Swole.Morphing
             {
                 var tempWeights_ = tempWeights;
 
-                var request = AsyncGPUReadback.RequestIntoNativeArray(ref tempWeights_, instance.OwnerGroup.VertexMask, vertexCount * sizeof(float), vertexCount * InstanceID);
+                var request = AsyncGPUReadback.RequestIntoNativeArray(ref tempWeights_, instance.OwnerGroup.VertexMask, vertexCount * sizeof(float), vertexCount * InstanceID * sizeof(float));
                 request.WaitForCompletion();
 
                 for (int i = 0; i < weights.Length; i++)
@@ -6530,7 +6675,7 @@ namespace Swole.Morphing
 
         public void WriteToVertexMask(NativeArray<float> weights, int inputArrayStartIndex = 0)
         {
-            if (instance == null || !instance.IsValid || !instance.OwnerGroup.UseVertexMask) return; 
+            if (!CanWriteVertexMask) return; 
 
             var subData = SubData;
             var vertexCount = subData.VertexCount;
@@ -6538,7 +6683,7 @@ namespace Swole.Morphing
             {
                 var tempWeights_ = tempWeights;
 
-                var request = AsyncGPUReadback.RequestIntoNativeArray(ref tempWeights_, instance.OwnerGroup.VertexMask, vertexCount * sizeof(float), vertexCount * InstanceID);
+                var request = AsyncGPUReadback.RequestIntoNativeArray(ref tempWeights_, instance.OwnerGroup.VertexMask, vertexCount * sizeof(float), vertexCount * InstanceID * sizeof(float));
                 request.WaitForCompletion();
 
                 for (int i = 0; i < weights.Length; i++)
@@ -6553,7 +6698,7 @@ namespace Swole.Morphing
 
         public void WriteToVertexMask(Swole.API.Unity.MaskedVertex[] weights, int inputArrayStartIndex = 0, int inputArrayCount = 0)
         {
-            if (instance == null || !instance.IsValid || !instance.OwnerGroup.UseVertexMask) return;
+            if (!CanWriteVertexMask) return;
 
             if (inputArrayCount <= 0) inputArrayCount = weights.Length - inputArrayStartIndex;
 
@@ -6563,7 +6708,7 @@ namespace Swole.Morphing
             {
                 var tempWeights_ = tempWeights;
 
-                var request = AsyncGPUReadback.RequestIntoNativeArray(ref tempWeights_, instance.OwnerGroup.VertexMask, vertexCount * sizeof(float), vertexCount * InstanceID); 
+                var request = AsyncGPUReadback.RequestIntoNativeArray(ref tempWeights_, instance.OwnerGroup.VertexMask, vertexCount * sizeof(float), vertexCount * InstanceID * sizeof(float));
                 request.WaitForCompletion();
 
                 for (int i = 0; i < inputArrayCount; i++)
@@ -6581,7 +6726,7 @@ namespace Swole.Morphing
 
         public void WriteToVertexMask(IEnumerable<Swole.API.Unity.MaskedVertex> weights)
         {
-            if (instance == null || !instance.IsValid || !instance.OwnerGroup.UseVertexMask) return;
+            if (!CanWriteVertexMask) return;
 
             var subData = SubData;
             var vertexCount = subData.VertexCount;
@@ -6589,7 +6734,7 @@ namespace Swole.Morphing
             {
                 var tempWeights_ = tempWeights;
 
-                var request = AsyncGPUReadback.RequestIntoNativeArray(ref tempWeights_, instance.OwnerGroup.VertexMask, vertexCount * sizeof(float), vertexCount * InstanceID);
+                var request = AsyncGPUReadback.RequestIntoNativeArray(ref tempWeights_, instance.OwnerGroup.VertexMask, vertexCount * sizeof(float), vertexCount * InstanceID * sizeof(float));
                 request.WaitForCompletion();
 
                 foreach (var w in weights)
@@ -6606,7 +6751,7 @@ namespace Swole.Morphing
 
         public void WriteToVertexMask(IEnumerable<float> weights)
         {
-            if (instance == null || !instance.IsValid || !instance.OwnerGroup.UseVertexMask) return;
+            if (!CanWriteVertexMask) return;
 
             var subData = SubData;
             var vertexCount = subData.VertexCount;
@@ -6614,7 +6759,7 @@ namespace Swole.Morphing
             {
                 var tempWeights_ = tempWeights;
 
-                var request = AsyncGPUReadback.RequestIntoNativeArray(ref tempWeights_, instance.OwnerGroup.VertexMask, vertexCount * sizeof(float), vertexCount * InstanceID);
+                var request = AsyncGPUReadback.RequestIntoNativeArray(ref tempWeights_, instance.OwnerGroup.VertexMask, vertexCount * sizeof(float), vertexCount * InstanceID * sizeof(float));
                 request.WaitForCompletion();
 
                 int vertexIndex = 0;

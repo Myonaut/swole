@@ -387,9 +387,12 @@ void ApplyFinalWorldDeltas_float(int instanceID, int vertexIndex, int vertexCoun
 
 void SampleVertexMask_float(int instanceID, int vertexIndex, int vertexCount, out float mask)
 {
-	
     mask = 0;
+}
 
+void SampleReferenceVertexMask_float(float referenceInstanceID, float referenceVertexCount, float referenceVertexIndex, out float mask) 
+{
+	mask = 0; 
 }
 
 #endif
@@ -676,6 +679,19 @@ void SampleVertexMask_float(int instanceID, int vertexIndex, int vertexCount, ou
 
 #ifdef USE_VERTEX_MASK
 	mask = _VertexMask[instanceID * vertexCount + vertexIndex];
+#endif
+
+}
+
+// For dependent meshes (e.g. veins) that sample another mesh's vertex mask buffer.
+// referenceInstanceID = _VertexMaskInstanceID, referenceVertexCount = _VertexMaskVertexCount, referenceVertexIndex = index stored in the dependent mesh's UV.
+void SampleReferenceVertexMask_float(float referenceInstanceID, float referenceVertexCount, float referenceVertexIndex, out float mask) 
+{
+
+	mask = 0; 
+
+#ifdef USE_VERTEX_MASK
+	mask = _VertexMask[(int)referenceInstanceID * (int)referenceVertexCount + (int)(referenceVertexIndex + 0.5)];
 #endif
 
 }

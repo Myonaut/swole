@@ -6260,6 +6260,226 @@ RectTransform:
   m_CorrespondingSourceObject: {fileID: 4840330022245691401, guid: 7df6b2f7402bae84f9280d309d5d22e7, type: 3}
   m_PrefabInstance: {fileID: 798541434}
   m_PrefabAsset: {fileID: 0}
+--- !u!1 &817200651
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 817200653}
+  - component: {fileID: 817200652}
+  m_Layer: 0
+  m_Name: EDITOR LOCOMOTION M
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 0
+--- !u!114 &817200652
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 817200651}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: b73005decbdbc2a489bc098027ab5f4a, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  loadInEditor: 0
+  loadInEditorNatively: 1
+  inEditorResetToBindpose: 0
+  inEditorMirrorAnims: 0
+  clipToLoad: {fileID: 7400002, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  clipsToLoad:
+  - {fileID: 7400004, guid: b52825ddb24a82a47a0938b30bf593f5, type: 3}
+  - {fileID: 7400006, guid: b52825ddb24a82a47a0938b30bf593f5, type: 3}
+  - {fileID: 7400008, guid: b52825ddb24a82a47a0938b30bf593f5, type: 3}
+  - {fileID: 7400010, guid: b52825ddb24a82a47a0938b30bf593f5, type: 3}
+  - {fileID: 7400002, guid: b52825ddb24a82a47a0938b30bf593f5, type: 3}
+  - {fileID: 7400036, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400062, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400066, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400040, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400048, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400046, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400006, guid: 72bc559d4b44eb14bb687cefb4d1c638, type: 3}
+  - {fileID: 7400004, guid: 72bc559d4b44eb14bb687cefb4d1c638, type: 3}
+  - {fileID: 7400044, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400042, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400052, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400050, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400060, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400058, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400054, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400056, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400002, guid: e1a10e208460bd04ba003bff821cac3f, type: 3}
+  - {fileID: 7400006, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400010, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400004, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400008, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400012, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400034, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400030, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400014, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400020, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400022, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400002, guid: 72bc559d4b44eb14bb687cefb4d1c638, type: 3}
+  - {fileID: 7400000, guid: 72bc559d4b44eb14bb687cefb4d1c638, type: 3}
+  - {fileID: 7400018, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400016, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400024, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400026, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  prefabToLoad: {fileID: 100000, guid: af58dc7d0a875334ab3339a086077912, type: 3}
+  additiveEditorScene: sc_RLD-Add
+  runtimeEditor: {fileID: 0}
+  setupErrorTextOutput: {fileID: 0}
+  setupErrorTextOutputTMP: {fileID: 0}
+  icon_bone: {fileID: 0}
+  icon_humanoidRig: {fileID: 0}
+  icon_mechanicalRig: {fileID: 0}
+  unboundRemapBoneColor: {r: 1, g: 0, b: 0, a: 1}
+  boundRemapBoneColor: {r: 0, g: 1, b: 0, a: 1}
+  unboundTargetBoneColor: {r: 0, g: 1, b: 1, a: 1}
+  boundTargetBoneColor: {r: 1, g: 0.5557295, b: 0.015686274, a: 1}
+  promptMessageYesNo: {fileID: 587451157}
+  promptMessageYesNoCancel: {fileID: 2051393391}
+  confirmationMessageWindow: {fileID: 0}
+  createPresetWindow: {fileID: 1496635966}
+  modelImportWindow: {fileID: 1178639908}
+  curveEditorWindow: {fileID: 551852284}
+  animationsWindow: {fileID: 961573032}
+  remapWindow: {fileID: 508255738908218973}
+  boneBindingsWindow: {fileID: 1917587990}
+  boneSelectionWindow: {fileID: 10208279}
+  rootMotionWindow: {fileID: 1623898929}
+  animatableImporterWindow: {fileID: 855781016}
+  animationBakeWindow: {fileID: 265843898}
+  animationBakeProgressBar: {fileID: 1226281594}
+  boneOverlayLayer: 29
+  boneRootPrototype: {fileID: 1230369212}
+  boneLeafPrototype: {fileID: 1440367527}
+  OnSetupSuccess:
+    m_PersistentCalls:
+      m_Calls: []
+  OnSetupFail:
+    m_PersistentCalls:
+      m_Calls: []
+--- !u!4 &817200653
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 817200651}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!1 &820175157
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 820175159}
+  - component: {fileID: 820175158}
+  m_Layer: 0
+  m_Name: EDITOR_SWIM
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 0
+--- !u!114 &820175158
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 820175157}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: b73005decbdbc2a489bc098027ab5f4a, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  loadInEditor: 0
+  loadInEditorNatively: 1
+  inEditorResetToBindpose: 0
+  inEditorMirrorAnims: 0
+  clipToLoad: {fileID: 4802347272033369482, guid: b40d097aa4c70844ba14f10dea5f41c8, type: 3}
+  clipsToLoad:
+  - {fileID: 6397766277180940801, guid: 7970a085f2f587c4386f7c0e33ddd479, type: 3}
+  - {fileID: 9078993483490108811, guid: 1f8f755b1a68af447b4e5dd4e5e20b8c, type: 3}
+  - {fileID: -4977534039940426937, guid: 22a621e547e49a942a4bef501ed96eb8, type: 3}
+  - {fileID: -4977534039940426937, guid: e7bd8eb53d4803d48bf8d894f63fb16c, type: 3}
+  - {fileID: -1761449257956905739, guid: faa6c5c3913907b4cb778748b7506405, type: 3}
+  - {fileID: 9078993483490108811, guid: 8b19980b52b5d5642a708392d70e9729, type: 3}
+  - {fileID: 9078993483490108811, guid: bb970b8e948a7b8449cdd12259aa1ac1, type: 3}
+  - {fileID: -6235638660791468314, guid: acc305080f15e3d4b87909b99245c943, type: 3}
+  - {fileID: 1616652337918030695, guid: 558659fc447362944918bbd7733eca12, type: 3}
+  - {fileID: -8725378669206676613, guid: f1a93c447d53a6c4a835b6c4f284c580, type: 3}
+  - {fileID: 8512291039428147566, guid: a952f2cd656b57e47b0f3e73107d57b5, type: 3}
+  - {fileID: 3501767418529602522, guid: ab049bab966c2914cb1d566989b486bf, type: 3}
+  prefabToLoad: {fileID: 919132149155446097, guid: 5cbc5a3b7232dda49a1781631c6b1327, type: 3}
+  additiveEditorScene: sc_RLD-Add
+  runtimeEditor: {fileID: 0}
+  setupErrorTextOutput: {fileID: 0}
+  setupErrorTextOutputTMP: {fileID: 0}
+  icon_bone: {fileID: 0}
+  icon_humanoidRig: {fileID: 0}
+  icon_mechanicalRig: {fileID: 0}
+  unboundRemapBoneColor: {r: 1, g: 0, b: 0, a: 1}
+  boundRemapBoneColor: {r: 0, g: 1, b: 0, a: 1}
+  unboundTargetBoneColor: {r: 0, g: 1, b: 1, a: 1}
+  boundTargetBoneColor: {r: 1, g: 0.5557295, b: 0.015686274, a: 1}
+  promptMessageYesNo: {fileID: 587451157}
+  promptMessageYesNoCancel: {fileID: 2051393391}
+  confirmationMessageWindow: {fileID: 0}
+  createPresetWindow: {fileID: 1496635966}
+  modelImportWindow: {fileID: 1178639908}
+  curveEditorWindow: {fileID: 551852284}
+  animationsWindow: {fileID: 961573032}
+  remapWindow: {fileID: 508255738908218973}
+  boneBindingsWindow: {fileID: 1917587990}
+  boneSelectionWindow: {fileID: 10208279}
+  rootMotionWindow: {fileID: 1623898929}
+  animatableImporterWindow: {fileID: 855781016}
+  animationBakeWindow: {fileID: 265843898}
+  animationBakeProgressBar: {fileID: 1226281594}
+  boneOverlayLayer: 29
+  boneRootPrototype: {fileID: 1230369212}
+  boneLeafPrototype: {fileID: 1440367527}
+  OnSetupSuccess:
+    m_PersistentCalls:
+      m_Calls: []
+  OnSetupFail:
+    m_PersistentCalls:
+      m_Calls: []
+--- !u!4 &820175159
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 820175157}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1001 &855781015
 PrefabInstance:
   m_ObjectHideFlags: 0
@@ -11853,46 +12073,28 @@ MonoBehaviour:
   loadInEditorNatively: 1
   inEditorResetToBindpose: 0
   inEditorMirrorAnims: 0
-  clipToLoad: {fileID: 7400002, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  clipToLoad: {fileID: 7400070, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
   clipsToLoad:
-  - {fileID: 7400004, guid: b52825ddb24a82a47a0938b30bf593f5, type: 3}
-  - {fileID: 7400006, guid: b52825ddb24a82a47a0938b30bf593f5, type: 3}
-  - {fileID: 7400008, guid: b52825ddb24a82a47a0938b30bf593f5, type: 3}
-  - {fileID: 7400010, guid: b52825ddb24a82a47a0938b30bf593f5, type: 3}
-  - {fileID: 7400002, guid: b52825ddb24a82a47a0938b30bf593f5, type: 3}
-  - {fileID: 7400036, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
-  - {fileID: 7400062, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
-  - {fileID: 7400066, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
-  - {fileID: 7400040, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
-  - {fileID: 7400048, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
-  - {fileID: 7400046, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
-  - {fileID: 7400006, guid: 72bc559d4b44eb14bb687cefb4d1c638, type: 3}
-  - {fileID: 7400004, guid: 72bc559d4b44eb14bb687cefb4d1c638, type: 3}
-  - {fileID: 7400044, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
-  - {fileID: 7400042, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
-  - {fileID: 7400052, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
-  - {fileID: 7400050, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
-  - {fileID: 7400060, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
-  - {fileID: 7400058, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
-  - {fileID: 7400054, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
-  - {fileID: 7400056, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
-  - {fileID: 7400002, guid: e1a10e208460bd04ba003bff821cac3f, type: 3}
-  - {fileID: 7400006, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
-  - {fileID: 7400010, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
-  - {fileID: 7400004, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
-  - {fileID: 7400008, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
-  - {fileID: 7400012, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
-  - {fileID: 7400034, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
-  - {fileID: 7400030, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
-  - {fileID: 7400014, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
-  - {fileID: 7400020, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
-  - {fileID: 7400022, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
-  - {fileID: 7400002, guid: 72bc559d4b44eb14bb687cefb4d1c638, type: 3}
-  - {fileID: 7400000, guid: 72bc559d4b44eb14bb687cefb4d1c638, type: 3}
-  - {fileID: 7400018, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
-  - {fileID: 7400016, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
-  - {fileID: 7400024, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
-  - {fileID: 7400026, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400072, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400080, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400078, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400076, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400074, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400084, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400086, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400088, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400110, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400112, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400104, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400106, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400108, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400098, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400100, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400092, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400094, guid: 6844dcb6a866ab34fa96c67e39eab693, type: 3}
+  - {fileID: 7400092, guid: 87e6bba8b3ae86e4da9c84f6d832e37d, type: 3}
+  - {fileID: 7400100, guid: 87e6bba8b3ae86e4da9c84f6d832e37d, type: 3}
+  - {fileID: 7400102, guid: 87e6bba8b3ae86e4da9c84f6d832e37d, type: 3}
   prefabToLoad: {fileID: 100000, guid: af58dc7d0a875334ab3339a086077912, type: 3}
   additiveEditorScene: sc_RLD-Add
   runtimeEditor: {fileID: 0}
@@ -15538,6 +15740,8 @@ SceneRoots:
   - {fileID: 56536336}
   - {fileID: 1656099606}
   - {fileID: 1339329650}
+  - {fileID: 817200653}
+  - {fileID: 820175159}
   - {fileID: 130969233}
   - {fileID: 548171807}
   - {fileID: 722725318}

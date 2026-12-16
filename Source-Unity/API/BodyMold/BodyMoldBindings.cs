@@ -26,6 +26,11 @@ namespace Swole.API.Unity
 
             public MeshLOD meshLod;
 
+            [Tooltip("If true, this LOD's material slots are built from materialIndices instead of using the main renderer's materials directly.")]
+            public bool remapMaterials;
+            [Tooltip("Indices into the main renderer's material slots, in the order they should be assigned to this LOD's submeshes. Omitted indices are ignored for this LOD.")]
+            public int[] materialIndices;
+
 #if UNITY_EDITOR
             [SerializeField]
             protected string originalMeshHash;
@@ -270,7 +275,7 @@ namespace Swole.API.Unity
 
                 if (existingAsset != null)
                                 {
-                                    UnityEditor.EditorUtility.CopySerialized(meshLod.mesh, existingAsset);
+                                    meshLod.mesh.CopyMeshInto(existingAsset);
                                     UnityEngine.Object.DestroyImmediate(meshLod.mesh);
                                     meshLod.mesh = existingAsset;
                                     UnityEditor.EditorUtility.SetDirty(existingAsset);
@@ -306,6 +311,8 @@ namespace Swole.API.Unity
                 hash.Append(originalMesh.vertices);
                 hash.Append(originalMesh.triangles);
                 hash.Append(originalMesh.subMeshCount);
+                var colors = originalMesh.colors32;
+                if (colors != null && colors.Length > 0) hash.Append(colors);
                 hash.Append($"{bindings.eulerOffset}|{bindings.vertexIndexUVChannel}|{bindings.vertexIndexUVChannelElement}|{bindings.useUVsToFindClosestVertex}|{bindings.nearestVertexUVChannel}");
                 return hash;
             }
@@ -436,6 +443,21 @@ namespace Swole.API.Unity
         public Material[] GetMaterials() => materials;
 
         /// <summary>
+        /// Builds the material array for a LOD from the main renderer's materials when that LOD has material remapping enabled. Returns false if the LOD uses the main materials as-is.
+        /// </summary>
+        public bool TryGetRemappedLODMaterials(int lod, Material[] mainMaterials, out Material[] lodMaterials)
+        {
+            lodMaterials = null;
+            var generatedMesh = GetGeneratedMesh(lod);
+            if (generatedMesh == null || !generatedMesh.remapMaterials || generatedMesh.materialIndices == null || mainMaterials == null) return false;
+
+            var remapped = new List<Material>(generatedMesh.materialIndices.Length);
+            foreach (var index in generatedMesh.materialIndices) if (index >= 0 && index < mainMaterials.Length) remapped.Add(mainMaterials[index]);
+            lodMaterials = remapped.ToArray();
+            return true;
+        }
+
+        /// <summary>
         /// Stores the original inputs/settings used by the Body Mold Binding Generator editor window, so that
         /// the window can be reopened later with the same targets and settings to regenerate this asset.
         /// This data is only relevant/serialized in the editor and has no effect on runtime behaviour.
@@ -473,6 +495,7 @@ namespace Swole.API.Unity
 
 #if UNITY_EDITOR
             public string ScenePath => scenePath;
+            public string ObjectName => objectName;
 
             private static string GetHierarchyPath(Transform t)
             {
@@ -576,6 +599,14 @@ namespace Swole.API.Unity
                 [SerializeField]
 #endif
                 public float screenRelativeTransitionHeight;
+#if UNITY_EDITOR
+                [SerializeField]
+#endif
+                public bool remapMaterials;
+#if UNITY_EDITOR
+                [SerializeField]
+#endif
+                public int[] materialIndices;
             }
 
             [Serializable]
@@ -642,6 +673,18 @@ namespace Swole.API.Unity
 #if UNITY_EDITOR
             [SerializeField]
 #endif
+            public MeshDataTools.BindingWeldMode weldMode = MeshDataTools.BindingWeldMode.Position;
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
+            public float weldThreshold = MeshDataTools.DefaultBindingWeldThreshold;
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
+            public UVChannelURP weldUVChannel = UVChannelURP.UV0;
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
             public Vector3 eulerOffset;
 #if UNITY_EDITOR
             [SerializeField]
@@ -674,7 +717,83 @@ namespace Swole.API.Unity
 #if UNITY_EDITOR
             [SerializeField]
 #endif
+            public float coverageMaxDistance = 0.15f;
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
+            public int coverageRayCount = 64;
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
+            public bool coverageIgnoreBodyOccludedRays = true;
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
+            public int coverageSmoothingPasses = 4;
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
+            public float coverageSmoothingBias;
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
+            public bool coverageTransferIslands;
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
+            public float coverageOccluderInflate;
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
+            public int coverageIslandTransferMode; // BodyMoldBindingGenerator.IslandMaskTransferMode
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
+            public AnimationCurve coverageRemapCurve = AnimationCurve.Linear(0f, 0f, 1f, 1f);
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
+            public bool coverageUseTransparency;
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
+            public float coverageAlphaCutoff = 0.5f;
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
+            public Texture coverageTransparencyTexture;
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
             public bool bakeTuckDirections = true;
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
+            public bool bakeCreviceFactors;
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
+            public float creviceMaxDistance = 0.08f;
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
+            public float creviceMinHitDistance = 0.004f;
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
+            public int creviceRayCount = 48;
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
+            public int creviceSmoothingPasses = 3;
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
+            public float creviceSmoothingBias;
+#if UNITY_EDITOR
+            [SerializeField]
+#endif
+            public AnimationCurve creviceRemapCurve;
         }
 
 #if UNITY_EDITOR
@@ -682,7 +801,23 @@ namespace Swole.API.Unity
 #endif
         protected GenerationSettings generationSettings;
         public GenerationSettings GetGenerationSettings() => generationSettings;
-        public void SetGenerationSettings(GenerationSettings settings) => generationSettings = settings;
+        public void SetGenerationSettings(GenerationSettings settings)
+        {
+            generationSettings = settings;
+            lastGenerationDate = System.DateTime.UtcNow.ToString("o", System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+#if UNITY_EDITOR
+        [SerializeField]
+#endif
+        protected string lastGenerationDate;
+        /// <summary>Returns the local time this binding was last generated, or null if it was never recorded or is invalid.</summary>
+        public System.DateTime? GetLastGenerationDate()
+        {
+            if (string.IsNullOrEmpty(lastGenerationDate)) return null;
+            if (System.DateTime.TryParse(lastGenerationDate, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var date)) return date.ToLocalTime();
+            return null;
+        }
 
         public bool dynamicBoneWeights;
         public Vector3 eulerOffset; 
@@ -695,6 +830,31 @@ namespace Swole.API.Unity
         public Vector3[] tuckDirections;
         public bool HasVertexBounds => maxVertexPosition.x > minVertexPosition.x || maxVertexPosition.y > minVertexPosition.y || maxVertexPosition.z > minVertexPosition.z;
         public bool HasTuckDirections => tuckDirections != null && tuckDirections.Length > 0;
+
+        [HideInInspector, Tooltip("Per clothing vertex 0-1 crevice factor (how deep in a body fold the bound body surface is). Dampens collision/depenetration response to stop spiking in creases.")]
+        public float[] creviceFactors;
+        public bool HasCreviceFactors => creviceFactors != null && creviceFactors.Length > 0;
+
+        [NonSerialized]
+        private ComputeBuffer creviceFactorsBuffer;
+        /// <summary>Per vertex crevice factor buffer (float). Zero filled if nothing was baked.</summary>
+        public ComputeBuffer CreviceFactorsBuffer
+        {
+            get
+            {
+                if (creviceFactorsBuffer == null)
+                {
+                    TrackDisposables();
+                    var mesh = GetMesh(0);
+                    float[] values = creviceFactors;
+                    if (values == null || values.Length != mesh.vertexCount) values = new float[Mathf.Max(1, mesh.vertexCount)];
+                    creviceFactorsBuffer = new ComputeBuffer(values.Length, sizeof(float), ComputeBufferType.Structured, ComputeBufferMode.Immutable);
+                    creviceFactorsBuffer.SetData(values);
+                }
+
+                return creviceFactorsBuffer;
+            }
+        }
 
         [NonSerialized]
         private ComputeBuffer tuckDirectionsBuffer;
@@ -958,21 +1118,20 @@ namespace Swole.API.Unity
             }
         }
 
+        /// <summary>Baked per vertex weld map (index of the first vertex in each weld group). Only generated at bake time.</summary>
         [HideInInspector]
         public uint[] vertexWeld;
         public bool VertexWeldingIsInitialized => vertexWeld != null && vertexWeld.Length > 0;
-        public void InitializeVertexWelding()
+        public void BakeVertexWelding(MeshDataTools.BindingWeldMode weldMode, float weldThreshold, UVChannelURP weldUVChannel)
         {
-            if (VertexWeldingIsInitialized) return;
-            
             var mesh = GetMesh(0);
-            var vertices = mesh.vertices;
-            var weld = MeshDataTools.WeldVertices(vertices);
-            var vertexWeld = new uint[weld.Length];
+            int vertexCount = mesh.vertexCount;
+            var weld = MeshDataTools.GetBindingWeldGroups(mesh, weldMode, weldThreshold, weldUVChannel);
+            var vertexWeld = new uint[vertexCount];
 
-            for (int a = 0; a < weld.Length; a++)
+            for (int a = 0; a < vertexWeld.Length; a++)
             {
-                vertexWeld[a] = (uint)weld[a].firstIndex;
+                vertexWeld[a] = weld != null ? (uint)weld[a].firstIndex : (uint)a;
             }
 
             this.vertexWeld = vertexWeld; 
@@ -988,7 +1147,14 @@ namespace Swole.API.Unity
                 if (vertexWeldBuffer == null)
                 {
                     TrackDisposables();
-                    if (!VertexWeldingIsInitialized) InitializeVertexWelding();
+                    if (!VertexWeldingIsInitialized)
+                    {
+                        // never weld at runtime; unbaked assets use an identity map until regenerated
+                        Debug.LogWarning($"[BodyMoldBindings] '{name}' has no baked vertex weld data. Regenerate the bindings to bake it.");
+                        int count = GetMesh(0).vertexCount;
+                        vertexWeld = new uint[count];
+                        for (int a = 0; a < count; a++) vertexWeld[a] = (uint)a;
+                    }
                     vertexWeldBuffer = new ComputeBuffer(vertexWeld.Length, UnsafeUtility.SizeOf(typeof(uint)), ComputeBufferType.Structured, ComputeBufferMode.Immutable);
                     vertexWeldBuffer.SetData(vertexWeld);
                 }
@@ -1064,6 +1230,11 @@ namespace Swole.API.Unity
                 vertexWeldBuffer = null;
             }
 
+            if (creviceFactorsBuffer != null)
+            {
+                creviceFactorsBuffer.Dispose();
+                creviceFactorsBuffer = null;
+            }
             if (tuckDirectionsBuffer != null)
             {
                 tuckDirectionsBuffer.Dispose();

@@ -2630,6 +2630,23 @@ namespace Swole.Morphing
             }
         }
 
+        /// <summary>
+        /// Pushes this mesh's instance ids to the meshes that reference it. Children usually start rendering before this mesh has claimed its instance, so the ids they read at that point are not final.
+        /// </summary>
+        protected void ApplyIDsToChildren()
+        {
+            if (children == null) return;
+
+            foreach (var child in children)
+            {
+                if (!child.IsValid || !(child.instance is CustomizableCharacterMeshBase mesh)) continue;
+
+                if (child.type.HasFlag(ICustomizableCharacter.ChildType.Mesh)) mesh.SetCharacterInstanceID(CharacterInstanceID);
+                if (child.type.HasFlag(ICustomizableCharacter.ChildType.Rig)) mesh.SetRigInstanceID(RigInstanceID);
+                if (child.type.HasFlag(ICustomizableCharacter.ChildType.Shapes)) mesh.SetShapesInstanceID(ShapesInstanceID);
+            }
+        }
+
         [Obsolete]
         protected virtual void InitInstanceIDs()
         {

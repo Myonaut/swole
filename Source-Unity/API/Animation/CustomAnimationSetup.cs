@@ -383,7 +383,7 @@ namespace Swole.API.Animation
 
             tempInstance.name = name;
 #if UNITY_EDITOR
-            Debug.Log($"Creating layer instance {name}"); 
+            //Debug.Log($"Creating layer instance {name}");
 #endif
 
             int motionControllerCount = MotionControllerCount;
@@ -504,7 +504,7 @@ namespace Swole.API.Animation
             instance.PuppetConfiguration = puppetConfig;
 
 #if UNITY_EDITOR
-            Debug.Log("Created layer state " + name + " on layer " + layerCreator.name + " with index " + index + " and motion controller " + motionControllerName + " with index " + instance.motionControllerIndex);
+            //Debug.Log("Created layer state " + name
 
             if (instance.motionControllerIndex < 0)
             {
@@ -545,7 +545,7 @@ namespace Swole.API.Animation
                         var transitionInstance = instance.transitions[b];
                         transitionInstance.targetStateIndex = layerCreator.GetLayerStateIndex(creator_.targetStateName);
 #if UNITY_EDITOR
-                        Debug.Log($"Created transition {transitionName} with target state index {transitionInstance.targetStateIndex} for state {name}");
+                        //Debug.Log($"Created transition {transitionName}
 #endif
                     }
                 }
@@ -605,7 +605,7 @@ namespace Swole.API.Animation
                         }
                         else
                         {
-                            Debug.Log($"MASK FOR CRETOR {name} IS {(instance.AvatarMask == null ? "null" : "not null")} AND WAS NOT REPLACED BY ASSET MASK");
+                            //Debug.Log($"MASK FOR CRETOR
                         }
                     } 
                     else
@@ -617,7 +617,7 @@ namespace Swole.API.Animation
                         instance.InvertAvatarMask = animAsset.invertMask;
                     }
 
-                    Debug.Log($"Creating animation reference {name} with speed {instance.baseSpeed}"); 
+                    //Debug.Log($"Creating animation reference {name}
                 }             
             }
 
@@ -788,7 +788,7 @@ namespace Swole.API.Animation
                 }
             }
 
-            Debug.Log($"Created motion composite {name}");
+            //Debug.Log($"Created motion composite {name}");
 
             return instance;
         }
@@ -815,7 +815,7 @@ namespace Swole.API.Animation
             if (layerCreator != null)
             { 
                 instance.controllerIndex = layerCreator.GetAnyMotionControllerIndex(controllerName, minControllerIndex); // use the layer creator to find motion controller indices that may not have been added to the builder yet.
-                Debug.Log("Creating motion part for controller " + controllerName + " with index " + instance.controllerIndex);
+                //Debug.Log("Creating motion part for controller " + controllerName + " with index " + instance.controllerIndex);
             }
 
             return instance;

@@ -45,7 +45,49 @@ namespace Swole.Modding
 
             return dirs;
         }
-        public static void GenerateBindingsForBodies(SkinnedMeshRenderer clothing, string optionalBindingShapeName, float optionalBindingShapeWeight, ClothingEditor.WeightedRenderer[] bodies, Quaternion clothingToBodyRot, out int[][] localIndicesPerBody, out int4[][] indicesPerBody, out float4[][] weightsPerBody, out Triangles32[][] collisionTriangles, out PushBackVertex[][] pushBackVertices, out MaskedVertex[][] maskedVertices, bool includeCollisionTriangles = true, bool includePushBackVertices = true, bool includeCoverageMask = true, string clothingVertexMaskName = null, float distanceBindingWeight = 0.1f, bool maskByDistanceToFirst = false)
+        /// <summary>
+        /// Settings for the ray traced (ambient occlusion style) coverage mask.
+        /// </summary>
+        public class CoverageMaskSettings
+        {
+            /// <summary>Max ray length. Clothing further than this from the body doesn't occlude.</summary>
+            public float maxDistance = 0.15f;
+            /// <summary>Cosine weighted hemisphere rays cast per body vertex.</summary>
+            public int rayCount = 64;
+            /// <summary>Rays that hit the body itself before any clothing are ignored (skin occluding skin isn't clothing coverage).</summary>
+            public bool ignoreBodyOccludedRays = true;
+            /// <summary>Neighbor smoothing passes applied to the raw occlusion.</summary>
+            public int smoothingPasses = 4;
+            /// <summary>-1 = smoothing only lowers values (recede), 0 = plain averaging, 1 = smoothing only raises values (spread).</summary>
+            public float smoothingBias = 0f;
+            /// <summary>Optional remap of the final 0-1 occlusion value.</summary>
+            public AnimationCurve remapCurve;
+            public float minMaskThreshold = 0.001f;
+
+            /// <summary>Ignore clothing hits on texels whose alpha is below the cutoff.</summary>
+            public bool useTransparency;
+            public float alphaCutoff = 0.5f;
+            /// <summary>Alpha texture per clothing submesh (null = opaque). If a single entry is given, it's used for every submesh.</summary>
+            public Texture[] transparencyTextures;
+
+            /// <summary>Disconnected body mesh islands (e.g. floating nipple detail meshes) copy their mask from the main (largest) island instead of computing their own.</summary>
+            public bool transferIslandMasks;
+            /// <summary>Clothing occluder vertices are pushed out along their normals by this distance before ray casting (catches body detail poking through in bake space).</summary>
+            public float occluderInflate;
+            public IslandMaskTransferMode islandTransferMode = IslandMaskTransferMode.ClosestSurface;
+
+            public static CoverageMaskSettings Default => new CoverageMaskSettings();
+        }
+
+        public enum IslandMaskTransferMode
+        {
+            /// <summary>Interpolate the mask from the closest point on the main island's surface.</summary>
+            ClosestSurface,
+            /// <summary>Interpolate the mask from the main island triangle that is closest in UV0 space.</summary>
+            ClosestUV
+        }
+
+        public static void GenerateBindingsForBodies(SkinnedMeshRenderer clothing, string optionalBindingShapeName, float optionalBindingShapeWeight, ClothingEditor.WeightedRenderer[] bodies, Quaternion clothingToBodyRot, out int[][] localIndicesPerBody, out int4[][] indicesPerBody, out float4[][] weightsPerBody, out Triangles32[][] collisionTriangles, out PushBackVertex[][] pushBackVertices, out MaskedVertex[][] maskedVertices, bool includeCollisionTriangles = true, bool includePushBackVertices = true, bool includeCoverageMask = true, string clothingVertexMaskName = null, float distanceBindingWeight = 0.1f, bool maskByDistanceToFirst = false, CoverageMaskSettings coverageSettings = null)
         {
             if (bodies == null) throw new ArgumentNullException(nameof(bodies));
 
@@ -89,6 +131,21 @@ namespace Swole.Modding
             if (maskByDistanceToFirst && bodies.Length > 1)
             {
                 firstBodyMinDistances = new Dictionary<int, float>();
+
+                // the first body's weighted min distance per clothing vertex, used to reject later bodies that are further away
+                if (bodies[0].weight >= 0f && bodies[0].renderer != null && bodies[0].renderer.sharedMesh != null)
+                {
+                    float firstWeight = bodies[0].weight <= 0f ? 1f : bodies[0].weight;
+                    foreach (var listData in influenceLists[0])
+                    {
+                        int localIndex = (int)listData.x;
+                        int bodyVIndex = (int)listData.y;
+                        Vector3 clothingPos = bindingData.skinningData_clothing[localIndex].vertex.worldPosition;
+                        Vector3 bodyPos = bindingData.skinningData_character[0][bodyVIndex].vertex.worldPosition;
+                        float d = Vector3.Distance(clothingPos, bodyPos) / firstWeight;
+                        if (!firstBodyMinDistances.TryGetValue(localIndex, out float existing) || d < existing) firstBodyMinDistances[localIndex] = d;
+                    }
+                }
             }
 
             for (int bIndex = 0; bIndex < bodies.Length; bIndex++)
@@ -444,8 +501,7 @@ namespace Swole.Modding
 
                 if (includeCoverageMask)
                 {
-                    //maskedVertices[bIndex] = GenerateCoveredVertexMask(bodyMesh, clothing.sharedMesh, clothingToBodyRot);
-                    maskedVertices[bIndex] = GenerateCoveredVertexMaskFast(bodyMesh, clothing.sharedMesh, clothingToBodyRot);
+                    maskedVertices[bIndex] = GenerateCoveredVertexMaskOcclusion(bodyMesh, clothing.sharedMesh, clothingToBodyRot, coverageSettings ?? CoverageMaskSettings.Default);
                 }
                 else
                 {
@@ -1603,6 +1659,857 @@ namespace Swole.Modding
             nativeVertexToGroupIndex.Dispose();
 
             return finalResult.ToArray();
+        }
+
+        [BurstCompile]
+        private struct CoverageOcclusionJob : IJobParallelFor
+        {
+            [ReadOnly] public NativeArray<float3> verts;
+            [ReadOnly] public NativeArray<float3> normals;
+            [ReadOnly] public NativeArray<float3> triA;
+            [ReadOnly] public NativeArray<float3> triB;
+            [ReadOnly] public NativeArray<float3> triC;
+            [ReadOnly] public NativeArray<float3> triCenter;
+            [ReadOnly] public NativeArray<float> triRadius;
+            [ReadOnly] public NativeArray<byte> triIsBody;
+            [ReadOnly] public NativeArray<int> cellStart;
+            [ReadOnly] public NativeArray<int> cellCount;
+            [ReadOnly] public NativeArray<int> cellTris;
+            [ReadOnly] public NativeArray<float3> sampleDirs;
+            [ReadOnly] public NativeArray<float2> triUVA;
+            [ReadOnly] public NativeArray<float2> triUVB;
+            [ReadOnly] public NativeArray<float2> triUVC;
+            [ReadOnly] public NativeArray<int> triAlphaTexture;
+            [ReadOnly] public NativeArray<byte> alphaPixels;
+            [ReadOnly] public NativeArray<int3> alphaTextureInfo; // x = pixel offset, y = width, z = height
+            public bool useTransparency;
+            public float alphaCutoff;
+            public float minHitDistance;
+            public int3 gridDims;
+            public float3 gridMin;
+            public float cellSize;
+            public float maxTriRadius;
+            public float maxDistance;
+            public bool ignoreBodyOccludedRays;
+
+            [WriteOnly] public NativeArray<float> results;
+
+            public void Execute(int i)
+            {
+                float3 p = verts[i];
+                float3 n = math.normalizesafe(normals[i], new float3(0, 1, 0));
+
+                float queryR = maxDistance + maxTriRadius;
+                int3 cmin = math.clamp((int3)math.floor((p - queryR - gridMin) / cellSize), 0, gridDims - 1);
+                int3 cmax = math.clamp((int3)math.floor((p + queryR - gridMin) / cellSize), 0, gridDims - 1);
+
+                var candidates = new NativeList<int>(256, Allocator.Temp);
+                bool anyClothing = false;
+                for (int z = cmin.z; z <= cmax.z; z++)
+                for (int y = cmin.y; y <= cmax.y; y++)
+                for (int x = cmin.x; x <= cmax.x; x++)
+                {
+                    int cell = x + gridDims.x * (y + gridDims.y * z);
+                    int start = cellStart[cell];
+                    int end = start + cellCount[cell];
+                    for (int k = start; k < end; k++)
+                    {
+                        int t = cellTris[k];
+                        if (math.distance(p, triCenter[t]) - triRadius[t] > maxDistance) continue;
+                        bool isBody = triIsBody[t] != 0;
+                        if (isBody && !ignoreBodyOccludedRays) continue;
+                        if (!isBody) anyClothing = true;
+                        candidates.Add(t);
+                    }
+                }
+
+                if (!anyClothing)
+                {
+                    candidates.Dispose();
+                    results[i] = 0f;
+                    return;
+                }
+
+                // per vertex random rotation around the normal to break up sampling patterns
+                float angle = (math.hash(new uint2((uint)i, 0x9E3779B9u)) / (float)uint.MaxValue) * math.PI * 2f;
+                math.sincos(angle, out float sa, out float ca);
+                float3 up = math.abs(n.y) < 0.999f ? new float3(0, 1, 0) : new float3(1, 0, 0);
+                float3 tangent = math.normalize(math.cross(up, n));
+                float3 bitangent = math.cross(n, tangent);
+
+                float3 origin = p + n * 0.0005f;
+                const float selfHitEpsilon = 0.002f;
+
+                float occluded = 0f;
+                int counted = 0;
+                float occludedIgnoringBody = 0f;
+
+                for (int s = 0; s < sampleDirs.Length; s++)
+                {
+                    float3 sd = sampleDirs[s];
+                    float lx = sd.x * ca - sd.y * sa;
+                    float ly = sd.x * sa + sd.y * ca;
+                    float3 dir = math.normalize(tangent * lx + bitangent * ly + n * sd.z);
+
+                    float nearestCloth = float.MaxValue;
+                    float nearestBody = float.MaxValue;
+                    for (int c = 0; c < candidates.Length; c++)
+                    {
+                        int t = candidates[c];
+                        if (!RayTriangle(origin, dir, triA[t], triB[t], triC[t], out float dist, out float bu, out float bv) || dist > maxDistance) continue;
+                        if (triIsBody[t] != 0)
+                        {
+                            if (dist > selfHitEpsilon && dist < nearestBody) nearestBody = dist;
+                        }
+                        else if (dist < nearestCloth && dist > minHitDistance && !IsTransparentHit(t, bu, bv)) nearestCloth = dist;
+                    }
+
+                    float contribution = 0f;
+                    if (nearestCloth < float.MaxValue)
+                    {
+                        float f = nearestCloth / maxDistance;
+                        contribution = 1f - f * f;
+                        occludedIgnoringBody += contribution;
+                    }
+
+                    if (nearestBody < nearestCloth) continue; // skin blocks this view before any clothing does
+                    counted++;
+                    occluded += contribution;
+                }
+
+                candidates.Dispose();
+                results[i] = counted > 0 ? occluded / counted : occludedIgnoringBody / math.max(1, sampleDirs.Length);
+            }
+
+            private bool IsTransparentHit(int t, float u, float v)
+            {
+                if (!useTransparency) return false;
+                int texIndex = triAlphaTexture[t];
+                if (texIndex < 0) return false;
+                var info = alphaTextureInfo[texIndex];
+                float2 uv = triUVA[t] * (1f - u - v) + triUVB[t] * u + triUVC[t] * v;
+                uv = uv - math.floor(uv);
+                int px = math.clamp((int)(uv.x * info.y), 0, info.y - 1);
+                int py = math.clamp((int)(uv.y * info.z), 0, info.z - 1);
+                return alphaPixels[info.x + py * info.y + px] / 255f < alphaCutoff;
+            }
+
+            private static bool RayTriangle(float3 o, float3 d, float3 v0, float3 v1, float3 v2, out float t, out float u, out float v)
+            {
+                t = 0f;
+                u = 0f;
+                v = 0f;
+                float3 e1 = v1 - v0;
+                float3 e2 = v2 - v0;
+                float3 h = math.cross(d, e2);
+                float a = math.dot(e1, h);
+                if (math.abs(a) < 1e-9f) return false;
+                float f = 1f / a;
+                float3 s = o - v0;
+                u = f * math.dot(s, h);
+                if (u < 0f || u > 1f) return false;
+                float3 q = math.cross(s, e1);
+                v = f * math.dot(d, q);
+                if (v < 0f || u + v > 1f) return false;
+                t = f * math.dot(e2, q);
+                return t > 1e-6f;
+            }
+        }
+
+        private static readonly string[] alphaTexturePropertyNames = { "_BaseMap", "_MainTex", "_BaseColorMap", "_AlbedoMap", "_Albedo", "_BaseTexture", "_Diffuse", "_DiffuseMap" };
+
+        /// <summary>
+        /// Finds the texture whose alpha channel defines transparency for a material (checks _BaseMap, _MainTex, etc).
+        /// </summary>
+        public static Texture FindAlphaTexture(Material material)
+        {
+            if (material == null) return null;
+            foreach (var prop in alphaTexturePropertyNames)
+            {
+                if (!material.HasProperty(prop)) continue;
+                var tex = material.GetTexture(prop);
+                if (tex != null) return tex;
+            }
+            if (material.mainTexture != null) return material.mainTexture;
+            return null;
+        }
+
+        /// <summary>
+        /// Reads the alpha channel of any texture (readable or not) by blitting it into a temporary render texture.
+        /// </summary>
+        public static byte[] ReadTextureAlpha(Texture texture, out int width, out int height)
+        {
+            width = 0; height = 0;
+            if (texture == null) return null;
+            width = texture.width;
+            height = texture.height;
+
+            var rt = RenderTexture.GetTemporary(width, height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+            var prev = RenderTexture.active;
+            Graphics.Blit(texture, rt);
+            RenderTexture.active = rt;
+            var readable = new Texture2D(width, height, TextureFormat.RGBA32, false, true);
+            readable.ReadPixels(new Rect(0, 0, width, height), 0, 0);
+            readable.Apply(false);
+            RenderTexture.active = prev;
+            RenderTexture.ReleaseTemporary(rt);
+
+            var pixels = readable.GetPixels32();
+            UnityEngine.Object.DestroyImmediate(readable);
+
+            var alpha = new byte[pixels.Length];
+            for (int i = 0; i < pixels.Length; i++) alpha[i] = pixels[i].a;
+            return alpha;
+        }
+
+        /// <summary>Applies a spread (positive) / recede (negative) bias to a smoothed value.</summary>
+        public static float BiasSmoothedValue(float current, float smoothed, float bias)
+        {
+            if (bias > 0f) return Mathf.Lerp(smoothed, Mathf.Max(current, smoothed), bias);
+            if (bias < 0f) return Mathf.Lerp(smoothed, Mathf.Min(current, smoothed), -bias);
+            return smoothed;
+        }
+
+        /// <summary>
+        /// Settings for the body crevice bake
+        /// </summary>
+        public class CreviceSettings
+        {
+            /// <summary>Max ray length. Body surfaces further than this don't count as enclosing.</summary>
+            public float maxDistance = 0.08f;
+            public int rayCount = 48;
+            /// <summary>Hits closer than this are ignored (adjacent faces on a curved surface).</summary>
+            public float minHitDistance = 0.004f;
+            public int smoothingPasses = 3;
+            /// <summary>-1 = smoothing only lowers values (recede), 0 = plain averaging, 1 = smoothing only raises values (spread).</summary>
+            public float smoothingBias = 0f;
+            /// <summary>Remaps raw body self occlusion (x) to crevice factor (y).</summary>
+            public AnimationCurve remapCurve;
+
+            public static CreviceSettings Default => new CreviceSettings();
+        }
+
+        /// <summary>
+        /// Computes a 0-1 crevice factor per body vertex: ambient occlusion of the body by itself, so deep folds (butt crack, armpits, under the breasts) get high values.
+        /// </summary>
+        public static float[] GenerateBodyCreviceFactors(Mesh bodyMesh, CreviceSettings settings)
+        {
+            if (bodyMesh == null) throw new ArgumentNullException(nameof(bodyMesh));
+            if (settings == null) settings = CreviceSettings.Default;
+
+            float maxDistance = Mathf.Max(0.001f, settings.maxDistance);
+            int rayCount = Mathf.Max(4, settings.rayCount);
+
+            var bodyVerts = bodyMesh.vertices;
+            var bodyNormals = bodyMesh.normals;
+            var bodyTris = bodyMesh.triangles;
+            bool hasBodyNormals = bodyNormals != null && bodyNormals.Length == bodyVerts.Length;
+            int triCount = bodyTris.Length / 3;
+
+            var triA = new NativeArray<float3>(triCount, Allocator.TempJob);
+            var triB = new NativeArray<float3>(triCount, Allocator.TempJob);
+            var triC = new NativeArray<float3>(triCount, Allocator.TempJob);
+            var triCenter = new NativeArray<float3>(triCount, Allocator.TempJob);
+            var triRadius = new NativeArray<float>(triCount, Allocator.TempJob);
+            var triIsBody = new NativeArray<byte>(triCount, Allocator.TempJob); // all zero: body acts as the occluder
+            var triUVA = new NativeArray<float2>(1, Allocator.TempJob);
+            var triUVB = new NativeArray<float2>(1, Allocator.TempJob);
+            var triUVC = new NativeArray<float2>(1, Allocator.TempJob);
+            var triAlphaTexture = new NativeArray<int>(1, Allocator.TempJob);
+            var alphaPixels = new NativeArray<byte>(1, Allocator.TempJob);
+            var alphaInfo = new NativeArray<int3>(1, Allocator.TempJob);
+
+            float maxTriRadius = 0f;
+            float3 bmin = new float3(float.MaxValue), bmax = new float3(float.MinValue);
+            for (int t = 0; t < triCount; t++)
+            {
+                float3 a = bodyVerts[bodyTris[t * 3]], b = bodyVerts[bodyTris[t * 3 + 1]], c = bodyVerts[bodyTris[t * 3 + 2]];
+                triA[t] = a; triB[t] = b; triC[t] = c;
+                float3 center = (a + b + c) / 3f;
+                float r = math.max(math.distance(center, a), math.max(math.distance(center, b), math.distance(center, c)));
+                triCenter[t] = center;
+                triRadius[t] = r;
+                maxTriRadius = math.max(maxTriRadius, r);
+                bmin = math.min(bmin, center);
+                bmax = math.max(bmax, center);
+            }
+            if (triCount <= 0) { bmin = float3.zero; bmax = float3.zero; }
+
+            float cellSize = maxDistance * 0.5f;
+            float3 extent = bmax - bmin;
+            float largest = math.cmax(extent);
+            if (largest / cellSize > 128f) cellSize = largest / 128f;
+            int3 dims = math.max(1, (int3)math.ceil(extent / cellSize) + 1);
+            int cellTotal = dims.x * dims.y * dims.z;
+
+            var cellCount = new NativeArray<int>(cellTotal, Allocator.TempJob);
+            var cellStart = new NativeArray<int>(cellTotal, Allocator.TempJob);
+            var cellTris = new NativeArray<int>(math.max(1, triCount), Allocator.TempJob);
+            var triCell = new int[triCount];
+            for (int t = 0; t < triCount; t++)
+            {
+                int3 c = math.clamp((int3)math.floor((triCenter[t] - bmin) / cellSize), 0, dims - 1);
+                int cell = c.x + dims.x * (c.y + dims.y * c.z);
+                triCell[t] = cell;
+                cellCount[cell] = cellCount[cell] + 1;
+            }
+            int running = 0;
+            for (int c = 0; c < cellTotal; c++) { cellStart[c] = running; running += cellCount[c]; }
+            var fill = new int[cellTotal];
+            for (int t = 0; t < triCount; t++)
+            {
+                int cell = triCell[t];
+                cellTris[cellStart[cell] + fill[cell]] = t;
+                fill[cell]++;
+            }
+
+            var sampleDirs = new NativeArray<float3>(rayCount, Allocator.TempJob);
+            float golden = (1f + Mathf.Sqrt(5f)) / 2f;
+            for (int s = 0; s < rayCount; s++)
+            {
+                float u = (s + 0.5f) / rayCount;
+                float r = Mathf.Sqrt(u);
+                float phi = 2f * Mathf.PI * s / golden;
+                sampleDirs[s] = new float3(r * Mathf.Cos(phi), r * Mathf.Sin(phi), Mathf.Sqrt(1f - u));
+            }
+
+            var nativeVerts = new NativeArray<float3>(bodyVerts.Length, Allocator.TempJob);
+            var nativeNormals = new NativeArray<float3>(bodyVerts.Length, Allocator.TempJob);
+            for (int i = 0; i < bodyVerts.Length; i++)
+            {
+                nativeVerts[i] = bodyVerts[i];
+                nativeNormals[i] = hasBodyNormals ? (float3)bodyNormals[i] : new float3(0, 1, 0);
+            }
+            var raw = new NativeArray<float>(bodyVerts.Length, Allocator.TempJob);
+
+            new CoverageOcclusionJob
+            {
+                verts = nativeVerts,
+                normals = nativeNormals,
+                triA = triA,
+                triB = triB,
+                triC = triC,
+                triCenter = triCenter,
+                triRadius = triRadius,
+                triIsBody = triIsBody,
+                cellStart = cellStart,
+                cellCount = cellCount,
+                cellTris = cellTris,
+                sampleDirs = sampleDirs,
+                triUVA = triUVA,
+                triUVB = triUVB,
+                triUVC = triUVC,
+                triAlphaTexture = triAlphaTexture,
+                alphaPixels = alphaPixels,
+                alphaTextureInfo = alphaInfo,
+                useTransparency = false,
+                alphaCutoff = 0f,
+                minHitDistance = Mathf.Max(0f, settings.minHitDistance),
+                gridDims = dims,
+                gridMin = bmin,
+                cellSize = cellSize,
+                maxTriRadius = maxTriRadius,
+                maxDistance = maxDistance,
+                ignoreBodyOccludedRays = false,
+                results = raw
+            }.Schedule(bodyVerts.Length, 16).Complete();
+
+            float[] values = raw.ToArray();
+
+            raw.Dispose(); nativeVerts.Dispose(); nativeNormals.Dispose(); sampleDirs.Dispose();
+            triA.Dispose(); triB.Dispose(); triC.Dispose(); triCenter.Dispose(); triRadius.Dispose(); triIsBody.Dispose();
+            cellCount.Dispose(); cellStart.Dispose(); cellTris.Dispose();
+            triUVA.Dispose(); triUVB.Dispose(); triUVC.Dispose(); triAlphaTexture.Dispose(); alphaPixels.Dispose(); alphaInfo.Dispose();
+
+            // weld + smooth across neighbors
+            var welded = MeshDataTools.WeldVertices(bodyVerts, 0.00001f);
+            var groupOf = new int[bodyVerts.Length];
+            var groups = new List<List<int>>();
+            var groupIdByFirst = new Dictionary<int, int>();
+            for (int i = 0; i < welded.Length; i++)
+            {
+                var w = welded[i];
+                if (!groupIdByFirst.TryGetValue(w.firstIndex, out int gid))
+                {
+                    gid = groups.Count;
+                    groupIdByFirst[w.firstIndex] = gid;
+                    groups.Add(w.indices ?? new List<int> { w.firstIndex });
+                }
+                groupOf[i] = gid;
+            }
+
+            var groupValues = new float[groups.Count];
+            for (int g = 0; g < groups.Count; g++)
+            {
+                float sum = 0f;
+                foreach (int idx in groups[g]) sum += values[idx];
+                groupValues[g] = sum / Mathf.Max(1, groups[g].Count);
+            }
+
+            if (settings.smoothingPasses > 0)
+            {
+                var neighbors = new HashSet<int>[groups.Count];
+                for (int g = 0; g < neighbors.Length; g++) neighbors[g] = new HashSet<int>();
+                for (int t = 0; t + 2 < bodyTris.Length; t += 3)
+                {
+                    int a = groupOf[bodyTris[t]], b = groupOf[bodyTris[t + 1]], c = groupOf[bodyTris[t + 2]];
+                    neighbors[a].Add(b); neighbors[a].Add(c);
+                    neighbors[b].Add(a); neighbors[b].Add(c);
+                    neighbors[c].Add(a); neighbors[c].Add(b);
+                }
+                var temp = new float[groups.Count];
+                for (int pass = 0; pass < settings.smoothingPasses; pass++)
+                {
+                    for (int g = 0; g < groups.Count; g++)
+                    {
+                        float sum = groupValues[g];
+                        foreach (int n in neighbors[g]) sum += groupValues[n];
+                        temp[g] = BiasSmoothedValue(groupValues[g], sum / (neighbors[g].Count + 1), settings.smoothingBias);
+                    }
+                    Array.Copy(temp, groupValues, temp.Length);
+                }
+            }
+
+            for (int i = 0; i < values.Length; i++)
+            {
+                float v = Mathf.Clamp01(groupValues[groupOf[i]]);
+                if (settings.remapCurve != null && settings.remapCurve.length > 0) v = Mathf.Clamp01(settings.remapCurve.Evaluate(v));
+                values[i] = v;
+            }
+
+            return values;
+        }
+
+        /// <summary>
+        /// Projects body crevice factors onto clothing vertices through the clothing's per body bindings (max across bodies). Returns null if nothing was bound.
+        /// </summary>
+        public static float[] GenerateClothingCreviceFactors(int clothingVertexCount, Mesh[] bodyMeshes, int[][] localIndicesPerBody, int4[][] indicesPerBody, float4[][] weightsPerBody, CreviceSettings settings)
+        {
+            if (bodyMeshes == null || clothingVertexCount <= 0) return null;
+
+            var result = new float[clothingVertexCount];
+            bool any = false;
+            for (int b = 0; b < bodyMeshes.Length; b++)
+            {
+                if (bodyMeshes[b] == null || localIndicesPerBody == null || b >= localIndicesPerBody.Length) continue;
+                var local = localIndicesPerBody[b];
+                var inds = indicesPerBody[b];
+                var weights = weightsPerBody[b];
+                if (local == null || inds == null || weights == null || local.Length == 0) continue;
+
+                var bodyFactors = GenerateBodyCreviceFactors(bodyMeshes[b], settings);
+                for (int e = 0; e < local.Length && e < inds.Length && e < weights.Length; e++)
+                {
+                    int cv = local[e];
+                    if (cv < 0 || cv >= clothingVertexCount) continue;
+                    int4 idx = inds[e];
+                    float4 w = weights[e];
+                    float sum = 0f, wSum = 0f;
+                    for (int k = 0; k < 4; k++)
+                    {
+                        if (idx[k] < 0 || idx[k] >= bodyFactors.Length || w[k] <= 0f) continue;
+                        sum += bodyFactors[idx[k]] * w[k];
+                        wSum += w[k];
+                    }
+                    if (wSum <= 0f) continue;
+                    result[cv] = Mathf.Max(result[cv], sum / wSum);
+                    any = true;
+                }
+            }
+
+            return any ? result : null;
+        }
+
+        /// <summary>
+        /// Coverage mask computed as ray traced
+        /// fraction blocked by clothing (attenuated by hit distance) becomes the masking value. Open areas like shorts hems naturally get partial
+        /// values because many rays escape, while tight sleeves block nearly every ray. Rays that hit the body first are ignored.
+        /// </summary>
+        public static MaskedVertex[] GenerateCoveredVertexMaskOcclusion(Mesh bodyMesh, Mesh clothingMesh, Quaternion clothingToBodyRot, CoverageMaskSettings settings)
+        {
+            if (bodyMesh == null || clothingMesh == null)
+                throw new ArgumentNullException(bodyMesh == null ? nameof(bodyMesh) : nameof(clothingMesh));
+            if (settings == null) settings = CoverageMaskSettings.Default;
+
+            float maxDistance = Mathf.Max(0.001f, settings.maxDistance);
+            int rayCount = Mathf.Max(4, settings.rayCount);
+
+            var bodyVerts = bodyMesh.vertices;
+            var bodyNormals = bodyMesh.normals;
+            var bodyTris = bodyMesh.triangles;
+            var clothingVerts = clothingMesh.vertices;
+            var clothingTris = clothingMesh.triangles;
+            if (settings.occluderInflate != 0f)
+            {
+                var clothingNormals = clothingMesh.normals;
+                if (clothingNormals != null && clothingNormals.Length == clothingVerts.Length)
+                {
+                    clothingVerts = (Vector3[])clothingVerts.Clone();
+                    for (int i = 0; i < clothingVerts.Length; i++) clothingVerts[i] += clothingNormals[i].normalized * settings.occluderInflate;
+                }
+            }
+            bool hasBodyNormals = bodyNormals != null && bodyNormals.Length == bodyVerts.Length;
+
+            int clothingTriCount = clothingTris.Length / 3;
+            int bodyTriCount = settings.ignoreBodyOccludedRays ? bodyTris.Length / 3 : 0;
+            int triCount = clothingTriCount + bodyTriCount;
+
+            var triA = new NativeArray<float3>(triCount, Allocator.TempJob);
+            var triB = new NativeArray<float3>(triCount, Allocator.TempJob);
+            var triC = new NativeArray<float3>(triCount, Allocator.TempJob);
+            var triCenter = new NativeArray<float3>(triCount, Allocator.TempJob);
+            var triRadius = new NativeArray<float>(triCount, Allocator.TempJob);
+            var triIsBody = new NativeArray<byte>(triCount, Allocator.TempJob);
+
+            float maxTriRadius = 0f;
+            float3 bmin = new float3(float.MaxValue), bmax = new float3(float.MinValue);
+            void AddTri(int t, float3 a, float3 b, float3 c, bool isBody)
+            {
+                triA[t] = a; triB[t] = b; triC[t] = c;
+                float3 center = (a + b + c) / 3f;
+                float r = math.max(math.distance(center, a), math.max(math.distance(center, b), math.distance(center, c)));
+                triCenter[t] = center;
+                triRadius[t] = r;
+                triIsBody[t] = (byte)(isBody ? 1 : 0);
+                maxTriRadius = math.max(maxTriRadius, r);
+                bmin = math.min(bmin, center);
+                bmax = math.max(bmax, center);
+            }
+
+            for (int t = 0; t < clothingTriCount; t++)
+            {
+                AddTri(t, clothingToBodyRot * clothingVerts[clothingTris[t * 3]], clothingToBodyRot * clothingVerts[clothingTris[t * 3 + 1]], clothingToBodyRot * clothingVerts[clothingTris[t * 3 + 2]], false);
+            }
+            for (int t = 0; t < bodyTriCount; t++)
+            {
+                AddTri(clothingTriCount + t, bodyVerts[bodyTris[t * 3]], bodyVerts[bodyTris[t * 3 + 1]], bodyVerts[bodyTris[t * 3 + 2]], true);
+            }
+            if (triCount <= 0) { bmin = float3.zero; bmax = float3.zero; }
+
+            // per triangle alpha lookup data (clothing only)
+            var triUVA = new NativeArray<float2>(triCount, Allocator.TempJob);
+            var triUVB = new NativeArray<float2>(triCount, Allocator.TempJob);
+            var triUVC = new NativeArray<float2>(triCount, Allocator.TempJob);
+            var triAlphaTexture = new NativeArray<int>(triCount, Allocator.TempJob);
+            for (int t = 0; t < triCount; t++) triAlphaTexture[t] = -1;
+            var alphaPixelList = new List<byte>();
+            var alphaInfoList = new List<int3>();
+            bool useTransparency = false;
+            if (settings.useTransparency && settings.transparencyTextures != null && settings.transparencyTextures.Length > 0)
+            {
+                var clothingUVs = clothingMesh.uv;
+                if (clothingUVs != null && clothingUVs.Length == clothingVerts.Length)
+                {
+                    var textureIndices = new Dictionary<Texture, int>();
+                    int triOffset = 0;
+                    for (int sub = 0; sub < clothingMesh.subMeshCount; sub++)
+                    {
+                        int subTriCount = (int)(clothingMesh.GetIndexCount(sub) / 3);
+                        var tex = settings.transparencyTextures.Length == 1 ? settings.transparencyTextures[0] : (sub < settings.transparencyTextures.Length ? settings.transparencyTextures[sub] : null);
+                        int texIndex = -1;
+                        if (tex != null && !textureIndices.TryGetValue(tex, out texIndex))
+                        {
+                            var alpha = ReadTextureAlpha(tex, out int w, out int h);
+                            texIndex = -1;
+                            if (alpha != null && w > 0 && h > 0)
+                            {
+                                texIndex = alphaInfoList.Count;
+                                alphaInfoList.Add(new int3(alphaPixelList.Count, w, h));
+                                alphaPixelList.AddRange(alpha);
+                            }
+                            textureIndices[tex] = texIndex;
+                        }
+
+                        for (int t = triOffset; t < triOffset + subTriCount && t < clothingTriCount; t++)
+                        {
+                            triAlphaTexture[t] = texIndex;
+                            triUVA[t] = clothingUVs[clothingTris[t * 3]];
+                            triUVB[t] = clothingUVs[clothingTris[t * 3 + 1]];
+                            triUVC[t] = clothingUVs[clothingTris[t * 3 + 2]];
+                        }
+                        triOffset += subTriCount;
+                    }
+                    useTransparency = alphaInfoList.Count > 0;
+                }
+            }
+            var alphaPixels = new NativeArray<byte>(math.max(1, alphaPixelList.Count), Allocator.TempJob);
+            for (int i = 0; i < alphaPixelList.Count; i++) alphaPixels[i] = alphaPixelList[i];
+            var alphaInfo = new NativeArray<int3>(math.max(1, alphaInfoList.Count), Allocator.TempJob);
+            for (int i = 0; i < alphaInfoList.Count; i++) alphaInfo[i] = alphaInfoList[i];
+
+            // uniform grid over triangle centers
+            float cellSize = maxDistance * 0.5f;
+            float3 extent = bmax - bmin;
+            float largest = math.cmax(extent);
+            if (largest / cellSize > 128f) cellSize = largest / 128f;
+            int3 dims = math.max(1, (int3)math.ceil(extent / cellSize) + 1);
+            int cellTotal = dims.x * dims.y * dims.z;
+
+            var cellCount = new NativeArray<int>(cellTotal, Allocator.TempJob);
+            var cellStart = new NativeArray<int>(cellTotal, Allocator.TempJob);
+            var cellTris = new NativeArray<int>(triCount, Allocator.TempJob);
+            var triCell = new int[triCount];
+            for (int t = 0; t < triCount; t++)
+            {
+                int3 c = math.clamp((int3)math.floor((triCenter[t] - bmin) / cellSize), 0, dims - 1);
+                int cell = c.x + dims.x * (c.y + dims.y * c.z);
+                triCell[t] = cell;
+                cellCount[cell] = cellCount[cell] + 1;
+            }
+            int running = 0;
+            for (int c = 0; c < cellTotal; c++) { cellStart[c] = running; running += cellCount[c]; }
+            var fill = new int[cellTotal];
+            for (int t = 0; t < triCount; t++)
+            {
+                int cell = triCell[t];
+                cellTris[cellStart[cell] + fill[cell]] = t;
+                fill[cell]++;
+            }
+
+            // cosine weighted hemisphere directions (z up)
+            var sampleDirs = new NativeArray<float3>(rayCount, Allocator.TempJob);
+            float golden = (1f + Mathf.Sqrt(5f)) / 2f;
+            for (int s = 0; s < rayCount; s++)
+            {
+                float u = (s + 0.5f) / rayCount;
+                float r = Mathf.Sqrt(u);
+                float phi = 2f * Mathf.PI * s / golden;
+                sampleDirs[s] = new float3(r * Mathf.Cos(phi), r * Mathf.Sin(phi), Mathf.Sqrt(1f - u));
+            }
+
+            var nativeVerts = new NativeArray<float3>(bodyVerts.Length, Allocator.TempJob);
+            var nativeNormals = new NativeArray<float3>(bodyVerts.Length, Allocator.TempJob);
+            for (int i = 0; i < bodyVerts.Length; i++)
+            {
+                nativeVerts[i] = bodyVerts[i];
+                nativeNormals[i] = hasBodyNormals ? (float3)bodyNormals[i] : new float3(0, 1, 0);
+            }
+            var raw = new NativeArray<float>(bodyVerts.Length, Allocator.TempJob);
+
+            var job = new CoverageOcclusionJob
+            {
+                verts = nativeVerts,
+                normals = nativeNormals,
+                triA = triA,
+                triB = triB,
+                triC = triC,
+                triCenter = triCenter,
+                triRadius = triRadius,
+                triIsBody = triIsBody,
+                cellStart = cellStart,
+                cellCount = cellCount,
+                cellTris = cellTris,
+                sampleDirs = sampleDirs,
+                triUVA = triUVA,
+                triUVB = triUVB,
+                triUVC = triUVC,
+                triAlphaTexture = triAlphaTexture,
+                alphaPixels = alphaPixels,
+                alphaTextureInfo = alphaInfo,
+                useTransparency = useTransparency,
+                alphaCutoff = settings.alphaCutoff,
+                minHitDistance = 0f,
+                gridDims = dims,
+                gridMin = bmin,
+                cellSize = cellSize,
+                maxTriRadius = maxTriRadius,
+                maxDistance = maxDistance,
+                ignoreBodyOccludedRays = settings.ignoreBodyOccludedRays,
+                results = raw
+            };
+            job.Schedule(bodyVerts.Length, 16).Complete();
+
+            float[] masking = raw.ToArray();
+
+            raw.Dispose(); nativeVerts.Dispose(); nativeNormals.Dispose(); sampleDirs.Dispose();
+            triA.Dispose(); triB.Dispose(); triC.Dispose(); triCenter.Dispose(); triRadius.Dispose(); triIsBody.Dispose();
+            cellCount.Dispose(); cellStart.Dispose(); cellTris.Dispose();
+            triUVA.Dispose(); triUVB.Dispose(); triUVC.Dispose(); triAlphaTexture.Dispose(); alphaPixels.Dispose(); alphaInfo.Dispose();
+
+            // welded groups share one value so seams don't show
+            var welded = MeshDataTools.WeldVertices(bodyVerts, 0.00001f);
+            var groupOf = new int[bodyVerts.Length];
+            var groups = new List<List<int>>();
+            var groupIdByFirst = new Dictionary<int, int>();
+            for (int i = 0; i < welded.Length; i++)
+            {
+                var w = welded[i];
+                if (!groupIdByFirst.TryGetValue(w.firstIndex, out int gid))
+                {
+                    gid = groups.Count;
+                    groupIdByFirst[w.firstIndex] = gid;
+                    groups.Add(w.indices ?? new List<int> { w.firstIndex });
+                }
+                groupOf[i] = gid;
+            }
+            void SyncWelds(float[] values)
+            {
+                foreach (var g in groups)
+                {
+                    if (g.Count <= 1) continue;
+                    float sum = 0f;
+                    foreach (int idx in g) sum += values[idx];
+                    sum /= g.Count;
+                    foreach (int idx in g) values[idx] = sum;
+                }
+            }
+            SyncWelds(masking);
+
+            if (settings.smoothingPasses > 0)
+            {
+                // neighbors across welded seams
+                var neighbors = new HashSet<int>[groups.Count];
+                for (int g = 0; g < neighbors.Length; g++) neighbors[g] = new HashSet<int>();
+                for (int t = 0; t < bodyTris.Length; t += 3)
+                {
+                    int a = groupOf[bodyTris[t]], b = groupOf[bodyTris[t + 1]], c = groupOf[bodyTris[t + 2]];
+                    if (a != b) { neighbors[a].Add(b); neighbors[b].Add(a); }
+                    if (a != c) { neighbors[a].Add(c); neighbors[c].Add(a); }
+                    if (b != c) { neighbors[b].Add(c); neighbors[c].Add(b); }
+                }
+
+                var groupValues = new float[groups.Count];
+                for (int g = 0; g < groups.Count; g++) groupValues[g] = masking[groups[g][0]];
+                var temp = new float[groups.Count];
+                for (int pass = 0; pass < settings.smoothingPasses; pass++)
+                {
+                    for (int g = 0; g < groups.Count; g++)
+                    {
+                        var nb = neighbors[g];
+                        if (nb.Count == 0) { temp[g] = groupValues[g]; continue; }
+                        float sum = 0f;
+                        foreach (int o in nb) sum += groupValues[o];
+                        temp[g] = BiasSmoothedValue(groupValues[g], Mathf.Lerp(groupValues[g], sum / nb.Count, 0.5f), settings.smoothingBias);
+                    }
+                    var swap = groupValues; groupValues = temp; temp = swap;
+                }
+                for (int i = 0; i < masking.Length; i++) masking[i] = groupValues[groupOf[i]];
+            }
+
+            if (settings.transferIslandMasks) TransferIslandMasks(masking, bodyVerts, bodyMesh.uv, bodyTris, groupOf, groups.Count, settings.islandTransferMode);
+
+            var curve = settings.remapCurve;
+            bool useCurve = curve != null && curve.length > 0;
+            var result = new List<MaskedVertex>();
+            for (int i = 0; i < masking.Length; i++)
+            {
+                float m = Mathf.Clamp01(masking[i]);
+                if (useCurve) m = Mathf.Clamp01(curve.Evaluate(m));
+                if (m >= settings.minMaskThreshold) result.Add(new MaskedVertex { vertexIndex = i, masking = m });
+            }
+
+            return result.ToArray();
+        }
+
+        /// <summary>
+        /// Finds connected islands and makes every vertex outside the largest island copy the mask interpolated from the main island,
+        /// either from the closest surface point or the closest triangle in UV space.
+        /// Islands come from raw triangle topology; two raw islands are only merged when an open border edge of one coincides with an open border edge
+        /// of the other (a real split seam). Floating detail meshes whose border sits on top of the body's interior edges stay separate.
+        /// </summary>
+        public static void TransferIslandMasks(float[] masking, Vector3[] verts, Vector2[] uvs, int[] tris, int[] groupOf, int groupCount, IslandMaskTransferMode mode)
+        {
+            var parent = new int[verts.Length];
+            for (int i = 0; i < parent.Length; i++) parent[i] = i;
+            int Find(int x) { while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; }
+            void Union(int a, int b) { a = Find(a); b = Find(b); if (a != b) parent[a] = b; }
+            for (int t = 0; t < tris.Length; t += 3)
+            {
+                Union(tris[t], tris[t + 1]); Union(tris[t], tris[t + 2]);
+            }
+
+            // open border edges (used by exactly one triangle) in raw index space
+            var edgeUse = new Dictionary<long, int>();
+            long RawKey(int a, int b) => a < b ? ((long)a << 32) | (uint)b : ((long)b << 32) | (uint)a;
+            for (int t = 0; t < tris.Length; t += 3)
+            {
+                for (int e = 0; e < 3; e++)
+                {
+                    long k = RawKey(tris[t + e], tris[t + (e + 1) % 3]);
+                    edgeUse.TryGetValue(k, out int n);
+                    edgeUse[k] = n + 1;
+                }
+            }
+            // border edges keyed by welded position, merge raw islands whose borders coincide
+            var borderOwner = new Dictionary<long, int>();
+            foreach (var kv in edgeUse)
+            {
+                if (kv.Value != 1) continue;
+                int a = (int)(kv.Key >> 32), b = (int)(kv.Key & 0xFFFFFFFF);
+                int ga = groupOf[a], gb = groupOf[b];
+                if (ga == gb) continue;
+                long wk = RawKey(ga, gb);
+                if (borderOwner.TryGetValue(wk, out int other)) Union(other, a); else borderOwner[wk] = a;
+            }
+
+            var islandSize = new Dictionary<int, int>();
+            for (int i = 0; i < verts.Length; i++)
+            {
+                int r = Find(i);
+                islandSize.TryGetValue(r, out int n);
+                islandSize[r] = n + 1;
+            }
+            if (islandSize.Count <= 1) return;
+
+            int mainRoot = -1, best = -1;
+            foreach (var kv in islandSize) if (kv.Value > best) { best = kv.Value; mainRoot = kv.Key; }
+            Debug.Log($"[BodyMold] Island mask transfer: {islandSize.Count - 1} island(s) ({verts.Length - best} vertices) copy masks from the main island ({best} vertices).");
+
+            bool useUV = mode == IslandMaskTransferMode.ClosestUV && uvs != null && uvs.Length == verts.Length;
+            if (mode == IslandMaskTransferMode.ClosestUV && !useUV) Debug.LogWarning("[BodyMold] Island mask transfer: body mesh has no UV0, falling back to closest surface.");
+
+            var mainTris = new List<int>();
+            for (int t = 0; t < tris.Length; t += 3) if (Find(tris[t]) == mainRoot) mainTris.Add(t);
+            if (mainTris.Count == 0) return;
+
+            var source = (float[])masking.Clone();
+            for (int i = 0; i < verts.Length; i++)
+            {
+                if (Find(i) == mainRoot) continue;
+
+                Vector3 p = useUV ? (Vector3)uvs[i] : verts[i];
+                float bestDist = float.MaxValue;
+                float value = masking[i];
+                foreach (int t in mainTris)
+                {
+                    int i0 = tris[t], i1 = tris[t + 1], i2 = tris[t + 2];
+                    Vector3 a = useUV ? (Vector3)uvs[i0] : verts[i0];
+                    Vector3 b = useUV ? (Vector3)uvs[i1] : verts[i1];
+                    Vector3 c = useUV ? (Vector3)uvs[i2] : verts[i2];
+                    Vector3 q = ClosestPointOnTriangle(p, a, b, c, out Vector3 bary);
+                    float d = (q - p).sqrMagnitude;
+                    if (d < bestDist)
+                    {
+                        bestDist = d;
+                        value = source[i0] * bary.x + source[i1] * bary.y + source[i2] * bary.z;
+                    }
+                }
+                masking[i] = value;
+            }
+        }
+
+        /// <summary>Closest point on triangle abc to p (Ericson), with barycentric weights of the result.</summary>
+        public static Vector3 ClosestPointOnTriangle(Vector3 p, Vector3 a, Vector3 b, Vector3 c, out Vector3 bary)
+        {
+            Vector3 ab = b - a, ac = c - a, ap = p - a;
+            float d1 = Vector3.Dot(ab, ap), d2 = Vector3.Dot(ac, ap);
+            if (d1 <= 0f && d2 <= 0f) { bary = new Vector3(1, 0, 0); return a; }
+            Vector3 bp = p - b;
+            float d3 = Vector3.Dot(ab, bp), d4 = Vector3.Dot(ac, bp);
+            if (d3 >= 0f && d4 <= d3) { bary = new Vector3(0, 1, 0); return b; }
+            float vc = d1 * d4 - d3 * d2;
+            if (vc <= 0f && d1 >= 0f && d3 <= 0f) { float v = d1 / (d1 - d3); bary = new Vector3(1 - v, v, 0); return a + v * ab; }
+            Vector3 cp = p - c;
+            float d5 = Vector3.Dot(ab, cp), d6 = Vector3.Dot(ac, cp);
+            if (d6 >= 0f && d5 <= d6) { bary = new Vector3(0, 0, 1); return c; }
+            float vb = d5 * d2 - d1 * d6;
+            if (vb <= 0f && d2 >= 0f && d6 <= 0f) { float w = d2 / (d2 - d6); bary = new Vector3(1 - w, 0, w); return a + w * ac; }
+            float va = d3 * d6 - d5 * d4;
+            if (va <= 0f && (d4 - d3) >= 0f && (d5 - d6) >= 0f) { float w = (d4 - d3) / ((d4 - d3) + (d5 - d6)); bary = new Vector3(0, 1 - w, w); return b + w * (c - b); }
+            float denom = 1f / (va + vb + vc);
+            float vv = vb * denom, ww = vc * denom;
+            bary = new Vector3(1 - vv - ww, vv, ww);
+            return a + ab * vv + ac * ww;
         }
 
         // Directional blur job: allows low masking to bleed into high masking, not vice versa

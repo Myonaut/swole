@@ -8,7 +8,7 @@ namespace Swole.API.Unity.Audio
     public class SurfaceAudioLibrary : ScriptableObject
     {
         [Serializable]
-        public class SurfaceAudioEntry
+        public class SurfaceAudioEntry : ITaggable
         {
             public string entryName;
             [Tooltip("Surface tags that describe this sound (e.g., 'Wood', 'Hollow', 'Wet', 'Gravel').")]
@@ -16,6 +16,10 @@ namespace Swole.API.Unity.Audio
             [Tooltip("Breaks ties when two entries match the same number of surface tags.")]
             public int priority = 0;
             public List<AudioClip> clips = new List<AudioClip>();
+
+            public int TagCount => tags == null ? 0 : tags.Count;
+            public string GetTag(int index) => tags == null || index < 0 || index >= tags.Count ? string.Empty : tags[index];
+            public bool HasTag(string tag) => Tags.Contains(tags, tag);
         }
 
         [Header("Fallback")]
@@ -24,7 +28,7 @@ namespace Swole.API.Unity.Audio
         [Header("Entries")]
         [SerializeField] private List<SurfaceAudioEntry> entries = new List<SurfaceAudioEntry>();
 
-        private Dictionary<SurfaceAudioEntry, HashSet<string>> _normalizedTagCache;
+        private Dictionary<SurfaceAudioEntry, TagSet> _normalizedTagCache;
 
         private void OnEnable()
         {
@@ -33,72 +37,58 @@ namespace Swole.API.Unity.Audio
 
         public void RebuildCache()
         {
-            _normalizedTagCache = new Dictionary<SurfaceAudioEntry, HashSet<string>>();
+            _normalizedTagCache = new Dictionary<SurfaceAudioEntry, TagSet>();
             foreach (var entry in entries)
             {
-                var tagSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var t in entry.tags)
-                {
-                    if (!string.IsNullOrWhiteSpace(t))
-                    {
-                        tagSet.Add(t.Trim());
-                    }
-                }
-                _normalizedTagCache[entry] = tagSet;
+                if (entry == null) continue;
+                _normalizedTagCache[entry] = new TagSet(entry.tags);
             }
         }
 
         /// <summary>
         /// Scores entries against the detected surface tags and returns a random clip from the best match.
         /// </summary>
-        public AudioClip GetClip(IEnumerable<string> surfaceTags)
+        public AudioClip GetClip(IEnumerable<string> surfaceTags) => GetClip(new TagSet(surfaceTags));
+
+        /// <summary>
+        /// Scores entries against the detected surface tags and returns a random clip from the best match.
+        /// </summary>
+        public AudioClip GetClip(ITaggable detectedTags)
         {
             if (_normalizedTagCache == null)
             {
                 RebuildCache();
             }
 
-            var detectedTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (surfaceTags != null)
-            {
-                foreach (var t in surfaceTags)
-                {
-                    if (!string.IsNullOrWhiteSpace(t))
-                    {
-                        detectedTags.Add(t.Trim());
-                    }
-                }
-            }
-
             SurfaceAudioEntry bestEntry = null;
             int bestScore = 0;
             int bestPriority = int.MinValue;
+            int bestTagCount = int.MaxValue;
 
             foreach (var entry in entries)
             {
-                if (entry.clips == null || entry.clips.Count == 0) continue;
+                if (entry == null || entry.clips == null || entry.clips.Count == 0) continue;
 
-                HashSet<string> entryTags = _normalizedTagCache[entry];
-                if (entryTags.Count == 0) continue;
+                if (!_normalizedTagCache.TryGetValue(entry, out var entryTags))
+                {
+                    entryTags = new TagSet(entry.tags);
+                    _normalizedTagCache[entry] = entryTags;
+                }
+                if (entryTags.TagCount == 0) continue;
 
                 int matches = 0;
-                foreach (var tag in entryTags)
-                {
-                    if (detectedTags.Contains(tag))
-                    {
-                        matches++;
-                    }
-                }
+                for (int i = 0; i < entryTags.TagCount; i++) if (detectedTags != null && detectedTags.HasTag(entryTags.GetTag(i))) matches++;
 
                 if (matches > 0)
                 {
                     // Favor highest match count -> highest priority -> fewest unmatched tags on the entry
                     if (matches > bestScore ||
                        (matches == bestScore && entry.priority > bestPriority) ||
-                       (matches == bestScore && entry.priority == bestPriority && bestEntry != null && entryTags.Count < _normalizedTagCache[bestEntry].Count))
+                       (matches == bestScore && entry.priority == bestPriority && entryTags.TagCount < bestTagCount))
                     {
                         bestScore = matches;
                         bestPriority = entry.priority;
+                        bestTagCount = entryTags.TagCount;
                         bestEntry = entry;
                     }
                 }

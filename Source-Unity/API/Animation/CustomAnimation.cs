@@ -3499,7 +3499,7 @@ namespace Swole.API.Unity.Animation
             }
              
 #if UNITY_EDITOR
-            Debug.Log("Calculating bone heights for " + bone.name + " with " + samplesPerSecond + " samples per second, base reference time: " + baseReferenceTime + ", height axis: " + heightAxis + ", cutoff transform: " + (cutoffTransform == null ? "null" : cutoffTransform.name)); 
+            //Debug.Log("Calculating bone heights for "
 #endif
 
             if (Mathf.Approximately(heightAxis.x, 0f) && Mathf.Approximately(heightAxis.y, 0f) && Mathf.Approximately(heightAxis.z, 0f)) heightAxis = Vector3.up;

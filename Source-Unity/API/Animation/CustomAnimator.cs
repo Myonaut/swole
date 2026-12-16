@@ -3011,7 +3011,7 @@ namespace Swole.API.Unity.Animation
             if (initialize) parameter.Initialize(this, initObject);
 
 #if UNITY_EDITOR
-            Debug.Log($"NEW PARAMETER {parameter.GetType().Name} : {idName}");
+            //Debug.Log($"NEW PARAMETER
 #endif
 
         }

@@ -21,7 +21,7 @@ namespace Swole.API.Unity
     /// <summary>
     /// Runtime system to mold clothing to a body mesh using a compute shader.
     /// </summary>
-    public class BodyMoldSystem : MonoBehaviour, IDisposable
+    public class BodyMoldSystem : MonoBehaviour, IDisposable, IThumbnailSource
     {
         public const string clothingMatProp_skinBindings = "_SkinBindings";
         public const string clothingMatProp_characterVertices = "_CharacterVertices";
@@ -94,6 +94,60 @@ namespace Swole.API.Unity
         public float deltaMultiplier = 1.05f;
         public int collisionPasses = 4;
         public float collisionRelaxation = 0.3f;
+        [Range(0f, 1f), Tooltip("How much baked crevice factors (BodyMoldBindings) dampen collision/depenetration. 1 = fully remove correction at crevice factor 1.")]
+        public float creviceDampening = 0.85f;
+        [Range(0f, 1f), Tooltip("How strongly creviced clothing vertices are pulled toward their neighbors' average delta so the fabric spans the crease instead of being sucked in and spiking. Scaled by the baked crevice factor; applies every iteration.")]
+        public float creviceBridging = 0.5f;
+        [Range(0, 32), Tooltip("Extra standalone crevice bridging passes dispatched after every mold iteration. Raise for dense meshes or wide creases that don't span with the single in-kernel pass.")]
+        public int creviceBridgingExtraPasses = 0;
+        [Range(1, 3), Tooltip("Neighborhood rings sampled by crevice bridging (1 = direct neighbors, 2 = neighbors of neighbors, 3 = three rings). Wider spans creases faster on dense meshes but costs much more.")]
+        public int creviceBridgingRadius = 1;
+
+        [Header("Debug"), Tooltip("Draw baked crevice factors as rays along clothing normals (black = 0, white = 1). Select the object to see them.")]
+        public bool debugDrawCreviceFactors;
+        [Min(1), Tooltip("Only every Nth clothing vertex is drawn.")]
+        public int debugCreviceVertexStep = 100;
+        public float debugCreviceRayLength = 0.05f;
+
+#if UNITY_EDITOR
+        protected virtual void OnDrawGizmosSelected()
+        {
+            if (!debugDrawCreviceFactors || bindings == null) return;
+
+            var mesh = bindings.GetMesh(0);
+            if (mesh == null) return;
+
+            var factors = bindings.creviceFactors;
+            if (factors == null || factors.Length != mesh.vertexCount)
+            {
+                UnityEditor.Handles.Label(transform.position, factors == null || factors.Length == 0 ? "No crevice factors baked" : $"Crevice factor count mismatch ({factors.Length} vs {mesh.vertexCount} verts)");
+                return;
+            }
+
+            Transform space = transform;
+            if (targetClothingRenderers != null && targetClothingRenderers.Length > 0 && targetClothingRenderers[0] != null) space = targetClothingRenderers[0].transform;
+
+            var vertices = mesh.vertices;
+            var normals = mesh.normals;
+            bool hasNormals = normals != null && normals.Length == vertices.Length;
+            int step = Mathf.Max(1, debugCreviceVertexStep);
+            float max = 0f;
+            for (int i = 0; i < factors.Length; i++) max = Mathf.Max(max, factors[i]);
+
+            var prevMatrix = Gizmos.matrix;
+            Gizmos.matrix = space.localToWorldMatrix;
+            for (int i = 0; i < vertices.Length; i += step)
+            {
+                float v = Mathf.Clamp01(factors[i]);
+                Gizmos.color = new Color(v, v, v, 1f);
+                Vector3 dir = hasNormals ? normals[i] : Vector3.up;
+                Gizmos.DrawRay(vertices[i], dir * debugCreviceRayLength);
+            }
+            Gizmos.matrix = prevMatrix;
+
+            UnityEditor.Handles.Label(space.position, $"Crevice max: {max:0.###}");
+        }
+#endif
         public int shapeChangeFollowUpIterations = 5;
         public float thickness = 0.03f;
         public float sdfOuterThicknessStrength = 0.05f;
@@ -245,6 +299,53 @@ namespace Swole.API.Unity
         public bool useTargetRendererMaterials;
         [SerializeField]
         protected MeshRenderer[] targetClothingRenderers;
+        /// <summary>All clothing renderers across every LOD, including LOD renderers instantiated at setup.</summary>
+        [NonSerialized]
+        protected List<Renderer> clothingLODRenderers = new List<Renderer>();
+        [NonSerialized]
+        protected LODGroup clothingLODGroup;
+
+        /// <summary>
+        /// Clothing renderers take on the bounds of the main body reference renderer. Bound meshes then take on the bounds of this proxy, so this must run after the proxy has received its bounds.
+        /// </summary>
+        protected void ApplyBoundsFromBodyReference(Renderer referenceRenderer)
+        {
+            if (referenceRenderer == null) return;
+
+            var bodyBounds = referenceRenderer.localBounds;
+            Renderer proxyRenderer = null;
+            if (targetClothingRenderers != null)
+            {
+                foreach (var rend in targetClothingRenderers)
+                {
+                    if (rend == null) continue;
+                    rend.localBounds = bodyBounds;
+                    if (proxyRenderer == null) proxyRenderer = rend;
+                }
+            }
+            foreach (var rend in clothingLODRenderers)
+            {
+                if (rend == null) continue;
+                rend.localBounds = bodyBounds;
+                if (proxyRenderer == null) proxyRenderer = rend;
+            }
+            if (clothingLODGroup != null) clothingLODGroup.RecalculateBounds();
+
+            if (boundToProxy == null || boundToProxy.Length <= 0) return;
+
+            var proxyBounds = proxyRenderer != null ? proxyRenderer.localBounds : bodyBounds;
+            foreach (var subMesh in boundToProxy)
+            {
+                if (subMesh == null) continue;
+                foreach (var rend in subMesh.Renderers())
+                {
+                    if (rend == null) continue;
+                    rend.localBounds = proxyBounds;
+                }
+                // LOD transitions are relative to the group size, which must match the (now enlarged) renderer bounds
+                if (subMesh.LODGroup != null) subMesh.LODGroup.RecalculateBounds();
+            }
+        }
         [Serializable, Flags]
         public enum MeshTarget
         {
@@ -447,6 +548,12 @@ namespace Swole.API.Unity
 
             this.bindings = bindings;
             this.mainMesh = bindings.GetMesh(0);
+            if (mainMesh == null)
+            {
+                Debug.LogError($"BodyMoldSystem.SetupFromBindings: '{bindings.name}' has no generated mesh for LOD 0 (on '{name}'). The generated mesh asset was never saved; open the bindings in the editor outside play mode (or use Pregenerate All Binding Assets) and rebuild.", this);
+                enabled = false;
+                return;
+            }
             // Initialize core buffers (clothing positions/offsets) and kernel
             Setup();
 
@@ -581,6 +688,24 @@ namespace Swole.API.Unity
             }
         }
 
+        /// <summary>
+        /// Thumbnails show the unmolded default state: the LOD 0 mesh and source materials on the first target renderer. The other target renderers are lower LODs.
+        /// </summary>
+        public void GetThumbnailRenderables(List<ThumbnailRenderable> renderables)
+        {
+            if (targetClothingRenderers == null) return;
+
+            var mesh = bindings == null ? null : bindings.GetMesh(0);
+            var sourceMaterials = useTargetRendererMaterials || bindings == null ? null : bindings.GetMaterials();
+            for (int i = 0; i < targetClothingRenderers.Length; i++)
+            {
+                var rend = targetClothingRenderers[i];
+                if (rend == null) continue;
+
+                renderables.Add(new ThumbnailRenderable() { renderer = rend, hide = i > 0, mesh = mesh, materials = sourceMaterials, needsStandaloneMaterials = true });
+            }
+        }
+
         public void Prewarm()
         {
             if (clothingMaterials != null) return;
@@ -693,6 +818,7 @@ namespace Swole.API.Unity
                 }
 
                 LOD[] lods = new LOD[bindings.LodCount];
+                var mainLODMaterials = targetClothingRenderers[0] != null ? targetClothingRenderers[0].sharedMaterials : null;
                 for (int i = 0; i < bindings.LodCount; i++)
                 {
                     var lodMesh = bindings.GetMeshLOD(i);
@@ -703,15 +829,18 @@ namespace Swole.API.Unity
                     {
                         var lodFilter = lodRenderer.gameObject.GetComponent<MeshFilter>();
                         if (lodFilter != null) lodFilter.sharedMesh = lodMesh.mesh;
+                        if (bindings.TryGetRemappedLODMaterials(i, mainLODMaterials, out var lodMaterials)) lodRenderer.sharedMaterials = lodMaterials;
                     }
 
                     lodRenderer.transform.SetParent(lodController.transform, true);
+                    if (!clothingLODRenderers.Contains(lodRenderer)) clothingLODRenderers.Add(lodRenderer);
                     var lod = new LOD() { renderers = new Renderer[] { lodRenderer }, screenRelativeTransitionHeight = lodMesh.screenRelativeTransitionHeight  };
                     lods[i] = lod;
                 }
 
                 lodController.SetLODs(lods);
                 lodController.RecalculateBounds(); 
+                clothingLODGroup = lodController;
             }
 
             if (clothingMaterials != null)
@@ -831,6 +960,9 @@ namespace Swole.API.Unity
             cmd.SetComputeFloatParam(computeShader, "_FrontPushFactor", forceDepenStrength);
             cmd.SetComputeFloatParam(computeShader, "_CollisionPasses", collisionPasses);
             cmd.SetComputeFloatParam(computeShader, "_CollisionRelaxation", collisionRelaxation);
+            cmd.SetComputeFloatParam(computeShader, "_CreviceDampening", bindings != null && bindings.HasCreviceFactors ? creviceDampening : 0f);
+            cmd.SetComputeFloatParam(computeShader, "_CreviceBridging", bindings != null && bindings.HasCreviceFactors ? creviceBridging : 0f);
+            cmd.SetComputeIntParam(computeShader, "_CreviceBridgingRadius", Mathf.Clamp(creviceBridgingRadius, 1, 3));
 
             threadGroupSize = 256;
         }
@@ -854,7 +986,7 @@ namespace Swole.API.Unity
             DispatchIterations(cmd, iterations, asCloth);
             Graphics.ExecuteCommandBuffer(cmd);
 
-            cmd.Release();
+            CommandBufferPool.Release(cmd);
         }
 
         public void DispatchIterations(CommandBuffer cmd, int boundMeshIndex, int iterations, bool asCloth) 
@@ -888,7 +1020,7 @@ namespace Swole.API.Unity
             }
 
             Graphics.ExecuteCommandBuffer(cmd);
-            cmd.Release();
+            CommandBufferPool.Release(cmd);
         }
 
         protected void SetDefaultShaderProperties(CommandBuffer cmd, BoundMeshData bm, int kernelHandle, ComputeShader computeShader, bool asCloth)
@@ -900,6 +1032,7 @@ namespace Swole.API.Unity
             cmd.SetComputeBufferParam(computeShader, kernelHandle, "_VertexConnectionStartIndices", bindings.VertexConnectionStartIndicesBuffer); 
 
             cmd.SetComputeBufferParam(computeShader, kernelHandle, "_ClothingVertexWeld", bindings.VertexWeldBuffer);
+            cmd.SetComputeBufferParam(computeShader, kernelHandle, "_CreviceFactors", bindings.CreviceFactorsBuffer);
 
             // bind the character mesh vertex/triangle buffers provided by mesh.SubData
             var sub = bm.attachedMeshV2.SubData;
@@ -924,6 +1057,7 @@ namespace Swole.API.Unity
             cmd.SetComputeBufferParam(computeShader, kernelHandle, "_ClothingVertexColors", bindings.VertexColorsBuffer);  
 
             // bind the instance buffers for current/previous deltas for this attached mesh (if present)
+            cmd.SetComputeIntParam(computeShader, "_BodyDeltasIndexOffset", bm.attachedMeshV2.InstanceSlot * bm.attachedMeshV2.SubData.VertexCount);
             if (bm.deltaInstanceBuffer != null)
             {
                 cmd.SetComputeBufferParam(computeShader, kernelHandle, "_BodyDeltas", bm.deltaInstanceBuffer.BufferThisFrame);
@@ -1016,6 +1150,11 @@ namespace Swole.API.Unity
 
                 int dispatchGroups = Mathf.CeilToInt(bm.clothingVertexIndexCount / (float)threadGroupSize); 
                 cmd.DispatchCompute(computeShader, kernelHandle, dispatchGroups, 1, 1);
+            }
+
+            if (swapBuffers && creviceBridgingExtraPasses > 0 && creviceBridging > 0f && bindings.HasCreviceFactors)
+            {
+                currentOffsetsBuffer = DispatchCreviceBridgePasses(cmd, bm, creviceBridgingExtraPasses);
             }
 
             if (bindings.dynamicBoneWeights && bm.index == 0)
@@ -1161,32 +1300,15 @@ namespace Swole.API.Unity
                 bm.cbCollisionTriangles = binding.CollisionTrianglesBuffer;
             }
 
-            var maskBinding = binding;
-            if (maskBindings != null && maskBindings.perBodyBindings != null)
-            {
-                foreach(var b in maskBindings.perBodyBindings)
-                {
-                    if (ReferenceEquals(b.mesh, binding.mesh))
-                    {
-                        maskBinding = b;
-                        break;
-                    }
-                }
-            }
+            var maskBinding = FindMatchingBinding(maskBindings, binding, meshV2) ?? binding;
 
             var pushBackBinding = binding;
             bool pushBackBindingIsDifferent = false;
-            if (pushBackVertexBindings != null && pushBackVertexBindings.perBodyBindings != null)
+            var foundPushBackBinding = FindMatchingBinding(pushBackVertexBindings, binding, meshV2);
+            if (foundPushBackBinding != null)
             {
-                foreach (var b in pushBackVertexBindings.perBodyBindings)
-                {
-                    if (ReferenceEquals(b.mesh, binding.mesh))
-                    {
-                        pushBackBinding = b;
-                        pushBackBindingIsDifferent = true;
-                        break;
-                    }
-                }
+                pushBackBinding = foundPushBackBinding;
+                pushBackBindingIsDifferent = true;
             }
 
             if (!isMaskOnly && pushBackBinding.HasPushBackVertices)
@@ -1352,37 +1474,13 @@ namespace Swole.API.Unity
                     }
 
 
-                    var referenceRenderer = meshV2.FirstRenderer;
-                    if (referenceRenderer != null)
-                    {
-                        if (targetClothingRenderers != null && targetClothingRenderers.Length > 0)
-                        {
-                            foreach (var rend in targetClothingRenderers)
-                            {
-                                if (rend == null) continue;
-                                rend.localBounds = referenceRenderer.localBounds;
-                            }
-
-                        }
-                        if (boundToProxy != null && boundToProxy.Length > 0)
-                        {
-                            foreach (var subMesh in boundToProxy)
-                            {
-                                foreach (var rend in subMesh.Renderers())
-                                {
-                                    if (rend == null) continue;
-                                    rend.localBounds = referenceRenderer.localBounds;
-                                }
-                            }
-                        }
-                    }
+                    ApplyBoundsFromBodyReference(meshV2.FirstRenderer);
                 }
 
             }
 
-            if (binding.HasMaskedVertices)
+            if (maskBinding.HasMaskedVertices && bm.attachedMeshV2.RequestVertexMask())
             {
-                bm.attachedMeshV2.MeshGroup2.UseVertexMask = true;
 
                 bm.vertexMaskRebuildListener = () =>
                 {
@@ -1395,6 +1493,33 @@ namespace Swole.API.Unity
                 bm.vertexMaskRebuildListener(); // <- apply the mask immediately
             }
         }
+        /// <summary>
+        /// Finds the per body binding in a secondary bindings asset (mask/push back overrides) that targets the same body mesh. Matches by mesh reference first, then by mesh name (runtime mesh or fallback name).
+        /// </summary>
+        protected static BodyMoldBindings.BodyMeshBinding FindMatchingBinding(BodyMoldBindings source, BodyMoldBindings.BodyMeshBinding binding, CustomizableCharacterMeshV2 meshV2)
+        {
+            if (source == null || source.perBodyBindings == null || binding == null) return null;
+
+            foreach (var b in source.perBodyBindings)
+            {
+                if (b != null && b.mesh != null && ReferenceEquals(b.mesh, binding.mesh)) return b;
+            }
+
+            Mesh runtimeMesh = null;
+            try { runtimeMesh = meshV2 == null || meshV2.SubData == null ? null : meshV2.SubData.Mesh; } catch { }
+
+            foreach (var b in source.perBodyBindings)
+            {
+                if (b == null) continue;
+                if (runtimeMesh != null && ReferenceEquals(b.mesh, runtimeMesh)) return b;
+                var name = b.FallbackMeshName;
+                if (string.IsNullOrWhiteSpace(name)) continue;
+                if (name == binding.FallbackMeshName || (runtimeMesh != null && name == runtimeMesh.name)) return b;
+            }
+
+            return null;
+        }
+
         public void BindCharacterMesh(CustomizableCharacterMeshV2 meshV2, int index)
         {
             StartCoroutine(BindCharacterMeshRoutine(meshV2, index)); 
@@ -1407,7 +1532,7 @@ namespace Swole.API.Unity
             RecalculateNormals(cmd);
 
             Graphics.ExecuteCommandBuffer(cmd);
-            cmd.Release();
+            CommandBufferPool.Release(cmd);
         }
         protected void RecalculateNormals(CommandBuffer cmd)
         {
@@ -1419,6 +1544,46 @@ namespace Swole.API.Unity
             }
         } 
 
+        /// <summary>
+        /// Ping-pongs standalone crevice bridging passes after a mold dispatch. Returns the buffer holding the final result.
+        /// </summary>
+        protected ComputeBuffer DispatchCreviceBridgePasses(CommandBuffer cmd, BoundMeshData bm, int passes)
+        {
+            var kernel = computeShader.FindKernel("BodyMold_CreviceBridge");
+            SetDefaultShaderProperties(cmd, bm, kernel, computeShader, false);
+
+            ComputeBuffer currentOffsetsBuffer = bufferSwapFlag ? cbClothingOffsetsA : cbClothingOffsetsB;
+            int dispatchGroups = Mathf.CeilToInt(bm.clothingVertexIndexCount / 256f);
+            for (int p = 0; p < passes; p++)
+            {
+                bufferSwapFlag = !bufferSwapFlag; // last written buffer becomes the read buffer
+                if (bufferSwapFlag)
+                {
+                    currentOffsetsBuffer = cbClothingOffsetsA;
+                    cmd.SetComputeBufferParam(computeShader, kernel, "_ClothingVertexDeltasReadOnly", cbClothingOffsetsB);
+                    cmd.SetComputeBufferParam(computeShader, kernel, "_ClothingProxyNormalDeltasReadOnly", recalculateNormalsAfterMold ? cbClothingProxyDeltasB : PersistentJobDataTracker.GetEmptyComputeBuffer());
+                    cmd.SetComputeBufferParam(computeShader, kernel, "_ClothingProxyNormalDeltas", recalculateNormalsAfterMold ? cbClothingProxyDeltasA : PersistentJobDataTracker.GetEmptyComputeBuffer());
+                }
+                else
+                {
+                    currentOffsetsBuffer = cbClothingOffsetsB;
+                    cmd.SetComputeBufferParam(computeShader, kernel, "_ClothingVertexDeltasReadOnly", cbClothingOffsetsA);
+                    cmd.SetComputeBufferParam(computeShader, kernel, "_ClothingProxyNormalDeltasReadOnly", recalculateNormalsAfterMold ? cbClothingProxyDeltasA : PersistentJobDataTracker.GetEmptyComputeBuffer());
+                    cmd.SetComputeBufferParam(computeShader, kernel, "_ClothingProxyNormalDeltas", recalculateNormalsAfterMold ? cbClothingProxyDeltasB : PersistentJobDataTracker.GetEmptyComputeBuffer());
+                }
+                cmd.SetComputeBufferParam(computeShader, kernel, "_ClothingVertexDeltas", currentOffsetsBuffer);
+
+                foreach (var entry in shapeIdToBufferIndexOffsets)
+                {
+                    cmd.SetComputeIntParam(computeShader, "_IndexOffset", entry.Value.z);
+                    cmd.DispatchCompute(computeShader, kernel, dispatchGroups, 1, 1);
+                }
+            }
+
+            if (bm.index == 0) UpdateClothingMaterials(currentOffsetsBuffer);
+            return currentOffsetsBuffer;
+        }
+
         protected void RecalculateNormals(BoundMeshData bm)
         {
             if (bm.binding == null || bm.binding.maskOnly) return; 
@@ -1428,7 +1593,7 @@ namespace Swole.API.Unity
             RecalculateNormals(cmd, bm);
 
             Graphics.ExecuteCommandBuffer(cmd);
-            cmd.Release();
+            CommandBufferPool.Release(cmd);
         }
         protected void RecalculateNormals(CommandBuffer cmd, BoundMeshData bm)
         {
@@ -1470,7 +1635,7 @@ namespace Swole.API.Unity
             {
                 string shapeId = entry.Key;
                 var bufferOffset = entry.Value;
-                cmd.SetComputeIntParam(computeShader, $"_IndexOffset", bufferOffset.z);
+                cmd.SetComputeIntParam(computeShader, "_IndexOffset", bufferOffset.z);
 
                 if (bufferOffset.x > 0 && bm.shapeIdToLocalDeltaBufferIndexOffsets.TryGetValue(shapeId, out int3 localBufferOffset))
                 {
@@ -1549,7 +1714,8 @@ namespace Swole.API.Unity
             cmd.SetComputeBufferParam(computeShader, kernel, "_SkinBindingsReadOnly", bindings.BoneWeightsBuffer);
             cmd.SetComputeBufferParam(computeShader, kernel, "_SkinningMatrices", shapeContributingBoundMeshes[0].attachedMeshV2.SkinningMatricesBuffer.BufferThisFrame);
             cmd.SetComputeBufferParam(computeShader, kernel, "_OutputVertexData", worldSpaceVertexDataBuffer);
-            cmd.SetComputeIntParam(computeShader, "_InstanceID", 0);
+            cmd.SetComputeIntParam(computeShader, "_InstanceID", shapeContributingBoundMeshes[0].attachedMeshV2.RigInstanceID);
+            cmd.SetComputeIntParam(computeShader, "_LiveDeltasIndexOffset", 0);
             cmd.SetComputeIntParam(computeShader, "_BoneCount", shapeContributingBoundMeshes[0].attachedMeshV2.SubData.BoneCount); 
             cmd.SetComputeIntParam(computeShader, "_VertexCount", mainMesh.vertexCount);
 
@@ -1559,7 +1725,7 @@ namespace Swole.API.Unity
             if (isLocalCommandBuffer)
             {
                 Graphics.ExecuteCommandBuffer(cmd);
-                cmd.Release();
+                CommandBufferPool.Release(cmd);
             }
         }
 
@@ -1575,7 +1741,8 @@ namespace Swole.API.Unity
             cmd.SetComputeBufferParam(computeShader, kernel, "_SkinBindingsReadOnly", bm.attachedMeshV2.SubData.BoneWeightsBuffer);
             cmd.SetComputeBufferParam(computeShader, kernel, "_SkinningMatrices", bm.attachedMeshV2.SkinningMatricesBuffer.BufferThisFrame);
             cmd.SetComputeBufferParam(computeShader, kernel, "_OutputVertexData", bm.cbWorldSpaceVertexDataBuffer); 
-            cmd.SetComputeIntParam(computeShader, "_InstanceID", 0);
+            cmd.SetComputeIntParam(computeShader, "_InstanceID", bm.attachedMeshV2.RigInstanceID);
+            cmd.SetComputeIntParam(computeShader, "_LiveDeltasIndexOffset", bm.attachedMeshV2.InstanceSlot * bm.attachedMeshV2.SubData.VertexCount);
             cmd.SetComputeIntParam(computeShader, "_BoneCount", bm.attachedMeshV2.SubData.BoneCount);
             cmd.SetComputeIntParam(computeShader, "_VertexCount", bm.attachedMeshV2.SubData.VertexCount);
 
@@ -1585,7 +1752,7 @@ namespace Swole.API.Unity
             if (isLocalCommandBuffer)
             {
                 Graphics.ExecuteCommandBuffer(cmd);
-                cmd.Release();
+                CommandBufferPool.Release(cmd);
             }
         }
 
@@ -1600,7 +1767,7 @@ namespace Swole.API.Unity
 
             var kernel = computeShader.FindKernel("PushBackBodyFromClothing");
 
-            cmd.SetComputeIntParam(computeShader, "_InstanceID", 0);
+            cmd.SetComputeIntParam(computeShader, "_InstanceID", bm.attachedMeshV2.RigInstanceID);
             cmd.SetComputeIntParam(computeShader, "_VertexCount", bm.binding.PushBackVerticesCount);
             cmd.SetComputeIntParam(computeShader, "_BodyVertexCount", bm.attachedMeshV2.SubData.VertexCount);
 
@@ -1619,11 +1786,11 @@ namespace Swole.API.Unity
             if (isLocalCommandBuffer)
             {
                 Graphics.ExecuteCommandBuffer(cmd);
-                cmd.Release();
+                CommandBufferPool.Release(cmd);
             }
         }
 
-        // Unbind and release buffers associated with a previously bound character mesh
+        // Unbind
         public bool UnbindCharacterMesh(CustomizableCharacterMeshV2 meshV2) 
         {
             if (meshV2 == null) return false;
@@ -1709,6 +1876,7 @@ namespace Swole.API.Unity
         protected void UpdateA()
         {
             if (queuedIterations <= 0 && queuedClothIterations <= 0) return;
+            if (kernelHandle < 0) return; // not initialized yet; keep the queued iterations until it is
             int budget = Mathf.Max(1, iterationsPerFrame);
             for (int i = 0; i < budget && (queuedIterations > 0 || queuedClothIterations > 0); i++) UpdateAStep();
             if (queuedIterations <= 0 && queuedClothIterations <= 0) PublishMoldResult();
@@ -1726,7 +1894,7 @@ namespace Swole.API.Unity
                     if (recalculateNormalsAfterMold) RecalculateNormals(cmd);
 
                     Graphics.ExecuteCommandBuffer(cmd);
-                    cmd.Release();
+                    CommandBufferPool.Release(cmd);
                 }
                 catch (Exception ex)
                 {
@@ -1745,7 +1913,7 @@ namespace Swole.API.Unity
                     if (recalculateNormalsAfterMold) RecalculateNormals(cmd);
 
                     Graphics.ExecuteCommandBuffer(cmd); 
-                    cmd.Release();
+                    CommandBufferPool.Release(cmd);
                 }
                 catch (Exception ex)
                 {
@@ -1778,7 +1946,7 @@ namespace Swole.API.Unity
                 if (enableTucking) DispatchTuck(cmd);
 
                 Graphics.ExecuteCommandBuffer(cmd);
-                cmd.Release();
+                CommandBufferPool.Release(cmd);
 
                 displayHasResult = true;
                 UpdateClothingMaterials(lastWrittenOffsetsBuffer);
@@ -2051,7 +2219,7 @@ namespace Swole.API.Unity
                         PushBackBodyVertices(cmd, bm);
 
                         Graphics.ExecuteCommandBuffer(cmd);
-                        cmd.Release();
+                        CommandBufferPool.Release(cmd);
                     }
                 }
             }

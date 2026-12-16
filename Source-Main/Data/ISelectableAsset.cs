@@ -4,7 +4,7 @@ using System.Collections.Generic;
 
 namespace Swole
 {
-    public interface ISelectableAsset
+    public interface ISelectableAsset : ITaggable
     {
         public string Name { get; }
         public string ID { get; }
@@ -17,10 +17,6 @@ namespace Swole
         public string GetAttribute(int index);
         public bool HasAttribute(string attribute);
         public bool HasPrefixAttribute(string attributePrefix);
-
-        public int TagCount { get; }
-        public string GetTag(int index);
-        public bool HasTag(string tag);
     }
     public interface ISelectableAssetCollection
     {

@@ -2115,6 +2115,10 @@ namespace Swole.Morphing
                     }
                     mesh.SetBoneWeights(bonesPerVertex, boneWeights.AsArray());  
 
+                    // transferred bone indices refer to the base mesh's bone order, so any pre-existing bindposes on the local mesh are invalid
+                    var baseBindPoses = baseMesh.bindposes;
+                    if (baseBindPoses != null && baseBindPoses.Length > 0) mesh.bindposes = baseBindPoses;
+
                     boneWeights.Dispose();
                     bonesPerVertex.Dispose(); 
                 }
@@ -3064,6 +3068,26 @@ namespace Swole.Morphing
         public float weight;
     }
     [Serializable, NonAnimatable]
+    public struct BlendShapeAdditiveMix
+    {
+        [Tooltip("Name of the raw blend shape on the mesh to add on top of the target shape. Ignored if empty or not found on the mesh.")]
+        public string shapeName;
+        [Tooltip("The position on this shape's own frame weight scale to sample it at (NOT 0-1). Shapes imported from Blender usually have a single frame at weight 100, so 100 samples the full shape. The sampled result is added to every frame of the target shape.")]
+        public float weight;
+        [Tooltip("Multiplier applied to the sampled shape before it is added (1 = add it as-is, 0 = add nothing). Not clamped, so negative values or values above 1 are allowed.")]
+        public float mix;
+        [Tooltip("Extra multiplier for the position (vertex) deltas only, applied on top of 'mix' (final = mix * positionMix). Set to 1 to keep positions, 0 to mix them out. Not clamped.")]
+        public float positionMix;
+        [Tooltip("Extra multiplier for the normal deltas only, applied on top of 'mix' (final = mix * normalMix). Set to 1 to keep normals, 0 to mix them out. Not clamped.")]
+        public float normalMix;
+        [Tooltip("Extra multiplier for the tangent deltas only, applied on top of 'mix' (final = mix * tangentMix). Set to 1 to keep tangents, 0 to mix them out. Not clamped.")]
+        public float tangentMix;
+        [Tooltip("Recalculate the normals of this shape before it is sampled.")]
+        public bool recalculateNormals;
+        [Tooltip("Recalculate the tangents of this shape before it is sampled.")]
+        public bool recalculateTangents;
+    }
+    [Serializable, NonAnimatable]
     public struct IdToMesh
     {
         public string[] ids;
@@ -3078,6 +3102,8 @@ namespace Swole.Morphing
         [Tooltip("Used in some scenarios to make sure the shape is created even if not found")]
         public bool mandatory;
         public float frameWeightNormalizationThreshold;
+        [Tooltip("Optional. Raw shapes that are added on top of the target shape, combining them into one shape before any other processing (delta multiplier, normal/tangent recalculation, base shape subtraction, etc.) is applied. Each shape is sampled at its 'weight' and multiplied by its 'mix', then added to every frame of the target shape.")]
+        public BlendShapeAdditiveMix[] additiveTargetMix;
         [Tooltip("Optional. Makes this shape relative to the base target shapes.")]
         public BlendShapeBase[] baseTargetNames;
         [Tooltip("Optional. Makes this shape relative to the mix of base target shapes.")]
@@ -3153,6 +3179,57 @@ namespace Swole.Morphing
             } 
 
             if (shape != null && !string.IsNullOrWhiteSpace(newName)) shape.name = newName;
+
+            if (shape != null && shape.frames != null && additiveTargetMix != null && additiveTargetMix.Length > 0)
+            {
+                Vector3[] tempDeltaVertices = null;
+                Vector3[] tempDeltaNormals = null;
+                Vector4[] tempDeltaTangents = null;
+                foreach (var mix in additiveTargetMix)
+                {
+                    if (string.IsNullOrWhiteSpace(mix.shapeName)) continue;
+
+                    var mixTargetSetup = new BlendShapeTarget()
+                    {
+                        newName = mix.shapeName,
+                        targetName = mix.shapeName,
+                        recalculateNormals = mix.recalculateNormals,
+                        recalculateTangents = mix.recalculateTangents
+                    };
+
+                    if (!mixTargetSetup.TryGetBlendShape(queryId, mesh, out var mixShape, vertices, normals, tangents, mergedVertices) || mixShape.frames == null) continue;
+
+                    if (tempDeltaVertices == null)
+                    {
+                        tempDeltaVertices = new Vector3[mesh.vertexCount];
+                        tempDeltaNormals = new Vector3[mesh.vertexCount];
+                        tempDeltaTangents = new Vector4[mesh.vertexCount];
+                    }
+                    for (int v = 0; v < mesh.vertexCount; v++)
+                    {
+                        tempDeltaVertices[v] = Vector3.zero;
+                        tempDeltaNormals[v] = Vector3.zero;
+                        tempDeltaTangents[v] = Vector4.zero;
+                    }
+
+                    mixShape.GetTransformedData(tempDeltaVertices, tempDeltaNormals, tempDeltaTangents, mix.weight, out tempDeltaVertices, out tempDeltaNormals, out tempDeltaTangents, false);
+
+                    float positionMix = mix.mix * mix.positionMix;
+                    float normalMix = mix.mix * mix.normalMix;
+                    float tangentMix = mix.mix * mix.tangentMix;
+
+                    for (int a = 0; a < shape.frames.Length; a++)
+                    {
+                        var frame = shape.frames[a];
+                        for (int b = 0; b < mesh.vertexCount; b++)
+                        {
+                            frame.deltaVertices[b] = frame.deltaVertices[b] + tempDeltaVertices[b] * positionMix;
+                            frame.deltaNormals[b] = frame.deltaNormals[b] + tempDeltaNormals[b] * normalMix;
+                            frame.deltaTangents[b] = frame.deltaTangents[b] + new Vector3(tempDeltaTangents[b].x, tempDeltaTangents[b].y, tempDeltaTangents[b].z) * tangentMix;
+                        }
+                    }
+                }
+            }
 
             if (deltaMultiplier != 1f)
             {

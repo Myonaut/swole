@@ -4704,6 +4704,215 @@ namespace Swole.API.Unity.Animation
 
         #endregion
 
+        #region IK Rekeying
+
+        public void RekeyActiveIkTargets() => RekeyIk(true, true, false);
+        public void RekeyActiveIkBendGoals() => RekeyIk(true, false, true);
+        public void RekeyActiveIk() => RekeyIk(true, true, true);
+
+        public void RekeyInactiveIkTargets() => RekeyIk(false, true, false);
+        public void RekeyInactiveIkBendGoals() => RekeyIk(false, false, true);
+        public void RekeyInactiveIk() => RekeyIk(false, true, true);
+
+        public void RekeyIk(bool activeIk, bool includeTargets, bool includeBendGoals) => RekeyIk(ActiveAnimatable, CurrentSource, activeIk, includeTargets, includeBendGoals);
+        /// <summary>
+        /// For each existing keyframe of the matching ik bones, re-evaluates the key's value so it matches the ik bone's FK equivalent pose at that key's time.
+        /// Only existing keys are modified (values only) - no keys or curves are created. Position and rotation are handled independently, so a bone with only rotation keys only has its rotation rekeyed.
+        /// </summary>
+        /// <param name="activeIk">If true, only ik bones whose ik group is toggled on in the editor are rekeyed; otherwise only those whose ik group is toggled off.</param>
+        public void RekeyIk(ImportedAnimatable animatable, AnimationSource source, bool activeIk, bool includeTargets, bool includeBendGoals)
+        {
+            if (animatable == null || source == null || source.rawAnimation == null) return;
+            var animator = animatable.animator;
+            if (animator == null) return;
+
+            var bones = animator.Bones;
+            if (bones == null || bones.ikBones == null || bones.bones == null) return;
+
+            Pause();
+
+            var restPose = animatable.RestPose;
+            var ikManager = animator.IkManager;
+            Transform topTransform = animator.transform;
+            Matrix4x4 topMatrix = topTransform.localToWorldMatrix;
+
+            (Vector3 pos, Quaternion rot) SampleLocal(Transform t, float time)
+            {
+                Vector3 pos = t.localPosition;
+                Quaternion rot = t.localRotation;
+                var restFrame = AnimationUtils.GetPoseTransformFrame(t.name, restPose);
+                if (restFrame != null)
+                {
+                    pos = restFrame.data.localPosition;
+                    rot = restFrame.data.localRotation;
+                }
+
+                if (source.rawAnimation.TryGetTransformCurve(t.name, out var curve) && curve != null)
+                {
+                    if (curve.localPositionCurveX != null && curve.localPositionCurveX.length > 0) pos.x = curve.localPositionCurveX.Evaluate(time);
+                    if (curve.localPositionCurveY != null && curve.localPositionCurveY.length > 0) pos.y = curve.localPositionCurveY.Evaluate(time);
+                    if (curve.localPositionCurveZ != null && curve.localPositionCurveZ.length > 0) pos.z = curve.localPositionCurveZ.Evaluate(time);
+
+                    if (curve.localRotationCurveX != null && curve.localRotationCurveX.length > 0) rot.x = curve.localRotationCurveX.Evaluate(time);
+                    if (curve.localRotationCurveY != null && curve.localRotationCurveY.length > 0) rot.y = curve.localRotationCurveY.Evaluate(time);
+                    if (curve.localRotationCurveZ != null && curve.localRotationCurveZ.length > 0) rot.z = curve.localRotationCurveZ.Evaluate(time);
+                    if (curve.localRotationCurveW != null && curve.localRotationCurveW.length > 0) rot.w = curve.localRotationCurveW.Evaluate(time);
+                }
+
+                return (pos, rot.normalized);
+            }
+
+            // Local to world matrix of a transform at the given time, composed from the raw animation data (falling back to the rest pose) up to the animator's own transform.
+            List<Transform> chain = new List<Transform>();
+            Matrix4x4 EvaluateWorldMatrix(Transform t, float time)
+            {
+                chain.Clear();
+                Transform current = t;
+                bool reachedTop = false;
+                while (current != null)
+                {
+                    if (current == topTransform)
+                    {
+                        reachedTop = true;
+                        break;
+                    }
+                    chain.Add(current);
+                    current = current.parent;
+                }
+
+                Matrix4x4 m = reachedTop ? topMatrix : Matrix4x4.identity;
+                for (int a = chain.Count - 1; a >= 0; a--)
+                {
+                    var link = chain[a];
+                    var (lp, lr) = SampleLocal(link, time);
+                    m = m * Matrix4x4.TRS(lp, lr, link.localScale);
+                }
+
+                return m;
+            }
+
+            void CollectTimes(EditableAnimationCurve c, HashSet<float> times) { if (c != null) for (int a = 0; a < c.length; a++) times.Add(c[a].time); }
+
+            var editRecord = BeginNewAnimationEditRecord();
+            bool changed = false;
+
+            for (int i = 0; i < bones.ikBones.Length; i++)
+            {
+                var ikBone = bones.ikBones[i];
+                if (ikBone == null || ikBone.boneIndex < 0 || ikBone.fkBoneIndex < 0) continue;
+
+                var avatarBone = ikBone.avatarBone;
+                bool isTarget = avatarBone.type == CustomAvatar.IKBoneType.Target;
+                bool isBendGoal = avatarBone.type == CustomAvatar.IKBoneType.BendGoal;
+                if (!((isTarget && includeTargets) || (isBendGoal && includeBendGoals))) continue;
+
+                var ikTransform = bones.bones[ikBone.boneIndex];
+                var fkTransform = bones.bones[ikBone.fkBoneIndex];
+                if (ikTransform == null || fkTransform == null) continue;
+
+                var controller = ikBone.ikController;
+                if (controller == null && ikManager != null && ikManager.TryFindAssociatedIKController(ikTransform, out var foundController)) controller = foundController;
+                if (controller == null) continue;
+
+                bool groupActive = animatable.TryGetIKGroup(controller.name, out var group) && group.active;
+                if (groupActive != activeIk) continue;
+
+                bool rekeyPosition = avatarBone.usePositionOffsetFK;
+                bool rekeyRotation = avatarBone.useRotationOffsetFK;
+                if (!rekeyPosition && !rekeyRotation) continue;
+
+                if (!source.rawAnimation.TryGetTransformCurve(ikTransform.name, out var curve) || curve == null) continue;
+
+                HashSet<float> posTimes = new HashSet<float>();
+                HashSet<float> rotTimes = new HashSet<float>();
+                if (rekeyPosition)
+                {
+                    CollectTimes(curve.localPositionCurveX, posTimes);
+                    CollectTimes(curve.localPositionCurveY, posTimes);
+                    CollectTimes(curve.localPositionCurveZ, posTimes);
+                }
+                if (rekeyRotation)
+                {
+                    CollectTimes(curve.localRotationCurveX, rotTimes);
+                    CollectTimes(curve.localRotationCurveY, rotTimes);
+                    CollectTimes(curve.localRotationCurveZ, rotTimes);
+                    CollectTimes(curve.localRotationCurveW, rotTimes);
+                }
+                if (posTimes.Count == 0 && rotTimes.Count == 0) continue;
+
+                Vector3 offsetPos = avatarBone.fkOffsetPosition;
+                Quaternion offsetRot = Quaternion.Euler(avatarBone.fkOffsetEulerRotation);
+
+                // Read pass: compute every new local value from the original data before anything is written.
+                Dictionary<float, Vector3> newPositions = new Dictionary<float, Vector3>();
+                Dictionary<float, Quaternion> newRotations = new Dictionary<float, Quaternion>();
+                HashSet<float> allTimes = new HashSet<float>(posTimes);
+                allTimes.UnionWith(rotTimes);
+                foreach (var time in allTimes)
+                {
+                    Matrix4x4 fkWorld = EvaluateWorldMatrix(fkTransform, time);
+                    Matrix4x4 parentWorld = ikTransform.parent == null ? Matrix4x4.identity : EvaluateWorldMatrix(ikTransform.parent, time);
+
+                    if (posTimes.Contains(time))
+                    {
+                        Vector3 worldPos = fkWorld.MultiplyPoint3x4(offsetPos);
+                        newPositions[time] = parentWorld.inverse.MultiplyPoint3x4(worldPos);
+                    }
+                    if (rotTimes.Contains(time))
+                    {
+                        Quaternion worldRot = fkWorld.rotation * offsetRot;
+                        Quaternion localRot = Quaternion.Inverse(parentWorld.rotation) * worldRot;
+                        var (_, originalRot) = SampleLocal(ikTransform, time);
+                        if (Quaternion.Dot(originalRot, localRot) < 0f) localRot = new Quaternion(-localRot.x, -localRot.y, -localRot.z, -localRot.w); // Stay in the same hemisphere as the existing data so per-component interpolation is unaffected
+                        newRotations[time] = localRot;
+                    }
+                }
+
+                editRecord.SetOriginalRawTransformCurveState(curve);
+
+                void RekeyComponent(EditableAnimationCurve c, Func<float, (bool, float)> getValue)
+                {
+                    if (c == null) return;
+                    for (int k = 0; k < c.length; k++)
+                    {
+                        var key = c[k];
+                        var (valid, value) = getValue(key.time);
+                        if (!valid) continue;
+
+                        key.value = value;
+                        c.SetKey(k, key);
+                        changed = true;
+                    }
+                }
+
+                if (rekeyPosition)
+                {
+                    RekeyComponent(curve.localPositionCurveX, t => newPositions.TryGetValue(t, out var p) ? (true, p.x) : (false, 0f));
+                    RekeyComponent(curve.localPositionCurveY, t => newPositions.TryGetValue(t, out var p) ? (true, p.y) : (false, 0f));
+                    RekeyComponent(curve.localPositionCurveZ, t => newPositions.TryGetValue(t, out var p) ? (true, p.z) : (false, 0f));
+                }
+                if (rekeyRotation)
+                {
+                    RekeyComponent(curve.localRotationCurveX, t => newRotations.TryGetValue(t, out var r) ? (true, r.x) : (false, 0f));
+                    RekeyComponent(curve.localRotationCurveY, t => newRotations.TryGetValue(t, out var r) ? (true, r.y) : (false, 0f));
+                    RekeyComponent(curve.localRotationCurveZ, t => newRotations.TryGetValue(t, out var r) ? (true, r.z) : (false, 0f));
+                    RekeyComponent(curve.localRotationCurveW, t => newRotations.TryGetValue(t, out var r) ? (true, r.w) : (false, 0f));
+                }
+
+                editRecord.RecordRawTransformCurveEdit(curve);
+            }
+
+            if (changed)
+            {
+                source.MarkAsDirty();
+                RedrawAllCurves();
+            }
+
+            CommitAnimationEditRecord();
+        }
+
+        #endregion
+
         public GameObject promptMessageYesNo;
         public GameObject promptMessageYesNoCancel;
         public RectTransform confirmationMessageWindow; 
@@ -6097,6 +6306,19 @@ namespace Swole.API.Unity.Animation
 
                 var ikManager = obj.animator.IkManager; 
                 if (ikManager == null) continue;
+
+                obj.animator.LateUpdateStep(0); // Make sure the animated FK pose is finalized before reading it
+                var animatorBones = obj.animator.Bones;
+                if (animatorBones != null && animatorBones.ikBones != null)
+                {
+                    for (int b = 0; b < animatorBones.ikBones.Length; b++) // IK targets of controllers currently disabled (e.g. by the animation) take on their FK equivalent pose, matching what was seen during playback, before the editor re-activates them. Bend goals are left as keyframed.
+                    {
+                        var animatorIkBone = animatorBones.ikBones[b];
+                        if (animatorIkBone == null || animatorIkBone.avatarBone.type != CustomAvatar.IKBoneType.Target) continue;
+
+                        obj.animator.SyncIKFK(animatorIkBone, b, true, true, true);
+                    }
+                }
 
                 for(int a = 0; a < ikManager.ControllerCount; a++)
                 {
@@ -11190,6 +11412,21 @@ namespace Swole.API.Unity.Animation
                     if (obj == null || obj.animator == null) continue;
 
                     obj.animator.SyncIKFK(true, true, true); 
+
+                    // While paused the pose isn't reset each frame, so partial ik weights would make the solver creep the limb towards the ik pose over time. Force full weights.
+                    var ikManager = obj.animator.IkManager;
+                    if (ikManager != null)
+                    {
+                        for (int a = 0; a < ikManager.ControllerCount; a++)
+                        {
+                            var ik = ikManager[a];
+                            if (ik == null) continue;
+
+                            if (ik.GetWeight() != 1f) ik.SetWeight(1f);
+                            if (ik.GetPositionWeight() != 1f) ik.SetPositionWeight(1f);
+                            if (ik.GetRotationWeight() != 1f) ik.SetRotationWeight(1f);
+                        }
+                    }
                 }
 
                 SnapbackLockedTransforms();
@@ -12332,7 +12569,7 @@ namespace Swole.API.Unity.Animation
                         if (obj == null || !obj.Visible) continue;
 
                         // reset playback
-                        if (obj.animator != null) obj.animator.UpdateStep(0);   
+                        if (obj.animator != null) obj.animator.UpdateStep(0);
                         obj.setNextPoseAsReference = true;
                     }
                     break;
@@ -12350,7 +12587,7 @@ namespace Swole.API.Unity.Animation
             //SetReferencePoseFlags();
             RefreshIKControllerActivation();
 
-            if (undoable) RecordRevertibleAction(new UndoableSetPlaybackPosition(this, currentSession.activeObjectIndex, ActiveAnimatable.editIndex, prePlayPlaybackPosition, PlaybackPosition)); 
+            if (undoable) RecordRevertibleAction(new UndoableSetPlaybackPosition(this, currentSession.activeObjectIndex, ActiveAnimatable.editIndex, prePlayPlaybackPosition, PlaybackPosition));
         }
         public virtual void StopAndReset()
         {
